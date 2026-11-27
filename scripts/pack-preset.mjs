@@ -10,9 +10,11 @@ const execFileAsync = promisify(execFile);
 const SLUG = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
 export const FORBIDDEN_PRESET_EXTENSIONS = new Set([
-  '.dll', '.exe', '.ps1', '.psm1', '.psd1', '.bat', '.cmd', '.vbs', '.vbe',
-  '.com', '.msi', '.msp', '.scr', '.pif', '.reg', '.hta', '.wsf', '.wsh',
-  '.sys', '.ocx', '.cpl', '.node', '.so', '.dylib',
+  '.dll', '.exe', '.ps1', '.psm1', '.psd1', '.ps1xml', '.bat', '.cmd',
+  '.vbs', '.vbe', '.jse', '.com', '.msi', '.msp', '.msix', '.appx',
+  '.scr', '.pif', '.lnk', '.url', '.reg', '.hta', '.wsf', '.wsh',
+  '.msc', '.scf', '.inf', '.cab', '.jar', '.sys', '.ocx', '.cpl',
+  '.node', '.so', '.dylib',
 ]);
 
 const CRC_TABLE = (() => {
@@ -31,18 +33,15 @@ function crc32(buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function dosTimestamp(date = new Date()) {
-  const year = Math.max(1980, date.getFullYear());
-  const time = ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((date.getSeconds() >> 1) & 0x1f);
-  const day = (((year - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f);
-  return { time, day };
-}
+// Fixed DOS epoch (1980-01-01 00:00:00) keeps archive bytes and sha256 deterministic across runs.
+const FIXED_DOS_TIME = 0;
+const FIXED_DOS_DAY = 0x0021;
 
 function createZipBuffer(files) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
-  const { time, day } = dosTimestamp();
+  const time = FIXED_DOS_TIME, day = FIXED_DOS_DAY;
 
   for (const { name, data } of files) {
     const nameBytes = Buffer.from(name, 'utf8');
@@ -115,10 +114,14 @@ function isRelativePath(value) {
 function shouldExclude(relativePath, buildKind, includeSource) {
   const parts = relativePath.split('/');
   const top = parts[0];
-  if (['.git', '.local', 'node_modules', 'tests', 'scripts', 'release'].includes(top)) return true;
-  if (parts.length === 1 && ['package.json', 'package-lock.json', 'tsconfig.json', 'plugins.txt', '.gitignore', '.gitattributes'].includes(top)) return true;
+  if (parts.some(part => part.startsWith('.'))) return true;
+  if (['node_modules', 'release'].includes(top)) return true;
+  if (parts.length === 1 && ['package.json', 'package-lock.json', 'tsconfig.json', 'plugins.txt'].includes(top)) return true;
   if (parts.length === 1 && /^vite\.config\./i.test(top)) return true;
-  if (buildKind === 'vite' && !includeSource && top === 'source') return true;
+  if (buildKind === 'vite') {
+    if (['tests', 'scripts'].includes(top)) return true;
+    if (!includeSource && top === 'source') return true;
+  }
   if (/\.(suipreset|suiplugin|suipack)$/i.test(relativePath)) return true;
   return false;
 }
@@ -169,7 +172,7 @@ export async function packPreset({ presetDir, outDir, includeSource = false, noB
 
   const collected = [];
   await collectFiles(root, root, '', buildKind, includeSource, collected);
-  collected.sort((a, b) => a.name.localeCompare(b.name));
+  collected.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const included = new Set(collected.map(item => item.name));
 
   const requireAsset = (value, label) => {

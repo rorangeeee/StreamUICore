@@ -59,6 +59,25 @@ test('repository checks support namespaced ids, static build.kind=none presets, 
     assert.deepEqual(await validateExtensionRepository(pluginRoot, pluginTracked), []);
     const missingExtra = await validateExtensionRepository(pluginRoot, pluginTracked.filter(file => file !== 'MediaSession.ps1'));
     assert.ok(missingExtra.some(error => error.includes('MediaSession.ps1')));
+
+    await writeFile(path.join(presetRoot, 'preset.json'), JSON.stringify({
+      formatVersion: 1,
+      sdkVersion: 2,
+      id: 'when.static-demo',
+      license: 'x'.repeat(101),
+      name: 'Invalid Metadata',
+      version: '1.0.0',
+      fonts: Array.from({ length: 33 }, (_, i) => `Font ${i}`),
+      build: { kind: 'none' },
+      defaultScene: 'live',
+      scenes: [{ id: 'live', name: 'Live', entry: 'ui/index.html' }],
+      plugins: [{ id: 'Invalid.Id', minimumVersion: '1.0.0', required: true }],
+    }));
+    const alignedErrors = await validateExtensionRepository(presetRoot, presetTracked);
+    assert.ok(alignedErrors.some(error => error.includes('requires author')));
+    assert.ok(alignedErrors.some(error => error.includes('license')));
+    assert.ok(alignedErrors.some(error => error.includes('32')));
+    assert.ok(alignedErrors.some(error => error.includes('Invalid plugin dependency id')));
   } finally {
     await rm(base, { recursive: true, force: true });
   }

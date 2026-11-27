@@ -23,6 +23,7 @@ public record HostSettings
     public string? ActivePresetId { get; init; }
     public string[] EnabledPlugins { get; init; } = [];
     public static HostSettings Default => new();
+    // Package ids strictly follow `<slug>.<slug>` (each 1-30 chars); runtime ids allow `_` and up to 64 chars after the dot for `<preset>__<scene>` and `runtimeGroup` ids.
     public static bool IsSlug(string? value) => value is not null && Regex.IsMatch(value, @"\A[a-z0-9][a-z0-9-]{0,29}\z");
     public static bool IsPackageId(string? value) => value is not null && Regex.IsMatch(value, @"\A[a-z0-9][a-z0-9-]{0,29}\.[a-z0-9][a-z0-9-]{0,29}\z");
     public static bool IsId(string? value) => value is not null && Regex.IsMatch(value, @"\A(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9-]{0,29}\.[a-z0-9][a-z0-9_-]{0,63})\z");

@@ -14,18 +14,30 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$resolvedPackages = @($Packages | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$resolvedPackages = [System.Collections.Generic.List[string]]::new()
+foreach ($rawItem in $Packages) {
+    if ([string]::IsNullOrWhiteSpace($rawItem)) { continue }
+    if (Test-Path -LiteralPath $rawItem -PathType Leaf) {
+        $resolvedPackages.Add($rawItem)
+    } else {
+        foreach ($part in ($rawItem -split ',')) {
+            $trimmed = $part.Trim()
+            if ($trimmed) { $resolvedPackages.Add($trimmed) }
+        }
+    }
+}
 $resolvedOptional = @($Optional | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $slug = '^[a-z0-9][a-z0-9-]{0,29}$'
-if (-not ($Author -match $slug)) { throw "Invalid Author slug: $Author" }
-if (-not ($Name -match $slug)) { throw "Invalid Name slug: $Name" }
+if (-not ($Author -cmatch $slug)) { throw "Invalid Author slug: $Author" }
+if (-not ($Name -cmatch $slug)) { throw "Invalid Name slug: $Name" }
 if ([string]::IsNullOrWhiteSpace($DisplayName)) { throw 'DisplayName is required.' }
-if (-not ($Version -match '^\d+\.\d+\.\d+$')) { throw "Version must be x.y.z: $Version" }
+if (-not ($Version -cmatch '^\d+\.\d+\.\d+$')) { throw "Version must be x.y.z: $Version" }
 if ($resolvedPackages.Count -lt 1 -or $resolvedPackages.Count -gt 32) { throw 'Bundle must include 1 to 32 packages.' }
 
-$optionalSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$optionalSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($item in $resolvedOptional) { [void]$optionalSet.Add($item) }
+$matchedOptional = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
 $pkgPattern = '^([a-z0-9][a-z0-9-]{0,29})\.([a-z0-9][a-z0-9-]{0,29})\.(suiplugin|suipreset)$'
 $entries = [System.Collections.Generic.List[object]]::new()
@@ -36,13 +48,13 @@ foreach ($rawPath in $resolvedPackages) {
     $full = [IO.Path]::GetFullPath($rawPath)
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "Package not found: $full" }
     $fileName = [IO.Path]::GetFileName($full)
-    if (-not ($fileName -match $pkgPattern)) { throw "Package filename must match '<author>.<name>.(suiplugin|suipreset)': $fileName" }
+    if (-not ($fileName -cmatch $pkgPattern)) { throw "Package filename must match '<author>.<name>.(suiplugin|suipreset)': $fileName" }
     $pkgAuthor = $Matches[1]
     $pkgName = $Matches[2]
     $ext = $Matches[3]
     $pkgId = "$pkgAuthor.$pkgName"
-    $kind = if ($ext -eq 'suiplugin') { 'plugin' } else { 'preset' }
-    $manifestName = if ($kind -eq 'plugin') { 'plugin.json' } else { 'preset.json' }
+    $kind = if ($ext -ceq 'suiplugin') { 'plugin' } else { 'preset' }
+    $manifestName = if ($kind -ceq 'plugin') { 'plugin.json' } else { 'preset.json' }
     if (-not $seenIds.Add("$kind`:$pkgId")) { throw "Duplicate package in bundle: $fileName" }
 
     $child = [IO.Compression.ZipFile]::OpenRead($full)
@@ -55,15 +67,17 @@ foreach ($rawPath in $resolvedPackages) {
         $child.Dispose()
     }
 
-    if ($manifest.author -ne $pkgAuthor -or $manifest.id -ne $pkgId) {
+    if ($manifest.author -cne $pkgAuthor -or $manifest.id -cne $pkgId) {
         throw "Package $fileName manifest author/id does not match filename ($pkgId)."
     }
-    if ([string]::IsNullOrWhiteSpace($manifest.name) -or -not ($manifest.version -match '^\d+\.\d+\.\d+$')) {
+    if ([string]::IsNullOrWhiteSpace($manifest.name) -or -not ($manifest.version -cmatch '^\d+\.\d+\.\d+$')) {
         throw "Package $fileName manifest has invalid name or version."
     }
 
     $sha256 = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
-    $selectedByDefault = -not ($optionalSet.Contains($fileName) -or $optionalSet.Contains($pkgId))
+    $isOptional = $false
+    if ($optionalSet.Contains($fileName)) { [void]$matchedOptional.Add($fileName); $isOptional = $true }
+    if ($optionalSet.Contains($pkgId)) { [void]$matchedOptional.Add($pkgId); $isOptional = $true }
     $entries.Add([ordered]@{
         kind = $kind
         file = $fileName
@@ -71,9 +85,13 @@ foreach ($rawPath in $resolvedPackages) {
         name = [string]$manifest.name
         version = [string]$manifest.version
         sha256 = $sha256
-        selectedByDefault = $selectedByDefault
+        selectedByDefault = -not $isOptional
     })
     $filesToPack.Add(@{ FileName = $fileName; FullPath = $full })
+}
+
+foreach ($opt in $optionalSet) {
+    if (-not $matchedOptional.Contains($opt)) { throw "Unknown -Optional package: $opt" }
 }
 
 $packManifest = [ordered]@{

@@ -10,22 +10,22 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $coreRoot = Split-Path -Parent $PSScriptRoot
-$root = [IO.Path]::GetFullPath($PluginDir)
+$root = [IO.Path]::GetFullPath($PluginDir).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
 $manifestPath = Join-Path $root 'plugin.json'
 if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing plugin.json in $root" }
 $manifest = Get-Content -Raw -LiteralPath $manifestPath -Encoding UTF8 | ConvertFrom-Json
 
 $slug = '^[a-z0-9][a-z0-9-]{0,29}$'
 if ($manifest.sdkVersion -ne 1) { throw 'Plugin manifest must specify sdkVersion=1.' }
-if (-not ($manifest.author -and ($manifest.author -match $slug))) { throw 'Plugin manifest must specify a valid lowercase slug "author".' }
+if (-not ($manifest.author -and ($manifest.author -cmatch $slug))) { throw 'Plugin manifest must specify a valid lowercase slug "author".' }
 $dot = ([string]$manifest.id).IndexOf('.')
 if ($dot -le 0) { throw "Plugin manifest id must match '<author>.<name>' (got '$($manifest.id)')." }
 $shortName = ([string]$manifest.id).Substring($dot + 1)
-if (-not ($shortName -match $slug) -or $manifest.id -ne "$($manifest.author).$shortName") {
+if (-not ($shortName -cmatch $slug) -or $manifest.id -cne "$($manifest.author).$shortName") {
     throw "Plugin manifest id must match '<author>.<name>' (got '$($manifest.id)')."
 }
 if ([string]::IsNullOrWhiteSpace($manifest.name) -or [string]::IsNullOrWhiteSpace($manifest.type)) { throw 'Plugin manifest requires name and type.' }
-if (-not ($manifest.version -match '^\d+\.\d+\.\d+$')) { throw 'Plugin manifest version must be x.y.z.' }
+if (-not ($manifest.version -cmatch '^\d+\.\d+\.\d+$')) { throw 'Plugin manifest version must be x.y.z.' }
 if (-not ($manifest.capabilities -and $manifest.capabilities.Count -gt 0)) { throw 'Plugin manifest capabilities are required.' }
 
 function Assert-RelativePath([string]$Value, [string]$Label) {
@@ -73,6 +73,27 @@ Add-RuntimeFile 'plugin.json' $true
 Add-RuntimeFile $manifest.assembly $true
 $deps = [IO.Path]::ChangeExtension($manifest.assembly, '.deps.json')
 Add-RuntimeFile $deps $false
+if ($selected.ContainsKey($deps)) {
+    $depsJson = Get-Content -Raw -LiteralPath $selected[$deps] -Encoding UTF8 | ConvertFrom-Json
+    if ($depsJson.targets) {
+        foreach ($target in $depsJson.targets.PSObject.Properties) {
+            foreach ($lib in $target.Value.PSObject.Properties) {
+                foreach ($sectionName in @('runtime', 'native', 'runtimeTargets')) {
+                    $section = $lib.Value.$sectionName
+                    if (-not $section) { continue }
+                    foreach ($asset in $section.PSObject.Properties) {
+                        $assetRel = ($asset.Name -replace '\\', '/').TrimStart('/')
+                        $assetLeaf = [IO.Path]::GetFileName($assetRel)
+                        if (-not $assetLeaf -or $assetLeaf -ieq 'StreamUI.Contracts.dll') { continue }
+                        $relDisk = Join-Path $root ($assetRel -replace '/', '\')
+                        if (Test-Path -LiteralPath $relDisk -PathType Leaf) { Add-RuntimeFile $assetRel $false }
+                        elseif (Test-Path -LiteralPath (Join-Path $root $assetLeaf) -PathType Leaf) { Add-RuntimeFile $assetLeaf $false }
+                    }
+                }
+            }
+        }
+    }
+}
 if ($manifest.settingsPage) { Add-RuntimeFile $manifest.settingsPage $true }
 if ($manifest.files) {
     foreach ($extra in $manifest.files) { Add-RuntimeFile ([string]$extra) $true }

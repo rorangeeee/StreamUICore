@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 const execute = promisify(execFile);
 const SLUG = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const PACKAGE_ID = /^[a-z0-9][a-z0-9-]{0,29}\.[a-z0-9][a-z0-9-]{0,29}$/;
+const HOST_ID = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9-]{0,29}\.[a-z0-9][a-z0-9_-]{0,63})$/;
 const SHA256 = /^[0-9a-fA-F]{64}$/;
 
 function isRelativePath(value) {
@@ -36,7 +37,7 @@ export async function validateExtensionRepository(root, tracked) {
     return [...errors, 'Missing preset.json or plugin.json'];
   }
   const manifest = await read(kind + '.json');
-  const buildKind = kind === 'preset' ? manifest.build?.kind : manifest.build?.kind;
+  const buildKind = manifest.build?.kind;
   for (const name of files) {
     const generatedDir = kind === 'preset' && buildKind === 'none'
       ? /(^|\/)(node_modules|bin|obj|release)\//
@@ -50,11 +51,17 @@ export async function validateExtensionRepository(root, tracked) {
   if (author !== undefined) {
     if (typeof author !== 'string' || !SLUG.test(author)) errors.push('author must be a lowercase slug');
     else if (id.includes('.') && !id.startsWith(author + '.')) errors.push('Namespaced manifest id must start with author.');
+  } else if (id.includes('.')) {
+    errors.push('Namespaced manifest id requires author');
   }
+  // Source repos may use the short directory name locally while Core installs under full `<author>.<name>`.
   const matchesDir = base === id || (typeof author === 'string' && SLUG.test(author) && id === author + '.' + base);
   if (!validId || !matchesDir) errors.push('Directory name must match the manifest id');
   if (manifest.sdkVersion !== (kind === 'preset' ? 2 : 1)) errors.push('Use browser SDK 2 for presets or native SDK 1 for plugins');
   if (!/^\d+\.\d+\.\d+$/.test(manifest.version ?? '')) errors.push('version must have three numeric components');
+  if (manifest.license !== undefined && (typeof manifest.license !== 'string' || manifest.license.length > 100))
+    errors.push('license must be a string up to 100 characters');
+
   if (kind === 'preset') {
     requireFile('plugins.txt');
     if (buildKind === 'none') {
@@ -81,10 +88,17 @@ export async function validateExtensionRepository(root, tracked) {
       if (!isRelativePath(manifest.preview) || !/\.(png|webp)$/i.test(manifest.preview)) errors.push('Preset preview must be a relative .png or .webp path');
       else requireFile(manifest.preview);
     }
-    if (manifest.fonts !== undefined && (!Array.isArray(manifest.fonts) || manifest.fonts.some(f => typeof f !== 'string' || !f.trim())))
-      errors.push('Preset fonts must be an array of non-empty strings');
+    if (manifest.fonts !== undefined) {
+      if (!Array.isArray(manifest.fonts) || manifest.fonts.length > 32 || manifest.fonts.some(f => typeof f !== 'string' || !f.trim() || f.length > 120))
+        errors.push('Preset fonts must be an array of at most 32 non-empty strings (<= 120 chars)');
+    }
     if (Array.isArray(manifest.plugins)) {
+      const seenDeps = new Set();
       for (const dep of manifest.plugins) {
+        if (!dep || typeof dep.id !== 'string' || !HOST_ID.test(dep.id)) errors.push('Invalid plugin dependency id: ' + dep?.id);
+        else if (seenDeps.has(dep.id)) errors.push('Duplicate plugin dependency id: ' + dep.id);
+        else seenDeps.add(dep.id);
+        if (typeof dep?.minimumVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(dep.minimumVersion)) errors.push('Invalid plugin dependency minimumVersion: ' + dep?.id);
         if (dep?.packageUrl && !isSafePackageUrl(dep.packageUrl)) errors.push('Invalid plugin dependency packageUrl: ' + dep.id);
         if (dep?.sha256 && !SHA256.test(dep.sha256)) errors.push('Invalid plugin dependency sha256: ' + dep.id);
       }
@@ -96,10 +110,19 @@ export async function validateExtensionRepository(root, tracked) {
     else requireFile(project);
     if (![...files].some(name => name.endsWith('.cs'))) errors.push('Plugin C# source is required');
     if (manifest.files !== undefined) {
-      if (!Array.isArray(manifest.files)) errors.push('Plugin files must be an array of relative paths');
-      else for (const item of manifest.files) {
-        if (!isRelativePath(item)) errors.push('Invalid plugin file path: ' + item);
-        else requireFile(item);
+      if (!Array.isArray(manifest.files) || manifest.files.length > 64) {
+        errors.push('Plugin files must be an array of at most 64 relative paths');
+      } else {
+        const seenFiles = new Set();
+        for (const item of manifest.files) {
+          if (!isRelativePath(item)) errors.push('Invalid plugin file path: ' + item);
+          else {
+            const lower = item.toLowerCase();
+            if (seenFiles.has(lower)) errors.push('Duplicate plugin file path: ' + item);
+            seenFiles.add(lower);
+            requireFile(item);
+          }
+        }
       }
     }
   }

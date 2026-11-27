@@ -27,7 +27,7 @@
 }
 ~~~
 
-目录名与清单 `id` 相同。新规范及公开发行包统一使用 `<author>.<name>` 命名空间（`author` 与 `name` 均使用 1–30 位小写字母、数字和短横线），同时向后兼容旧版无命名空间的短 ID（`demo` 等）；UI 侧优先展示 `name`，显示技术 ID 时可剥离 `author.` 前缀。局部场景 ID 与 `runtimeGroup` 仍使用 1–30 位小写字母、数字和横线，全局场景 ID 为 `<preset-id>__<scene-id>`。所有资源必须是仓库内的相对路径，不允许绝对路径、URL、`..` 或符号链接。`settingsPage`、`defaults`、`sidebarPage`、`preview`、`fonts`、`license` 可省略；声明的文件必须存在。
+目录名与清单 `id` 相同。新规范及公开发行包统一使用 `<author>.<name>` 命名空间（`author` 与 `name` 均使用 1–30 位小写字母、数字和短横线；带命名空间的 `id` 必须同时显式声明匹配的 `author`），同时向后兼容旧版无命名空间的短 ID（`demo` 等）；UI 侧优先展示 `name`，显示技术 ID 时可剥离 `author.` 前缀。局部场景 ID 与 `runtimeGroup` 仍使用 1–30 位小写字母、数字和横线，全局场景 ID 为 `<preset-id>__<scene-id>`。所有资源必须是仓库内的相对路径，不允许绝对路径、URL、`..` 或符号链接。`settingsPage`、`defaults`、`sidebarPage`、`preview`、`fonts`、`license` 可省略；声明的文件必须存在。
 
 - `preview`：可选封面图相对路径，支持 `.png` 或 `.webp`。
 - `fonts`：可选字体名称数组（最多 32 项），供配置页与诊断提示检查本机字体是否可用。
@@ -37,8 +37,8 @@
 
 公开发布的扩展包统一遵循 `<author>.<name>.<后缀>` 强制命名规则（`<author>` 与 `<name>` 均为小写字母、数字与短横线，版本号留在清单 `version` 字段，方便同名覆盖升级）：
 
-1. **预设包 `<author>.<name>.suipreset`**：纯静态 Web 资源（`preset.json`、`ui/` 或静态 `entry`、`defaults*`、`settings/`、`preview`、可选 `source/`），**严禁包含任何原生可执行或脚本文件**（`.dll`、`.exe`、`.ps1`、`.psm1`、`.psd1`、`.bat`、`.cmd`、`.vbs`、`.vbe`、`.com`、`.msi`、`.msp`、`.scr`、`.pif`、`.reg`、`.hta`、`.wsf`、`.wsh`、`.sys`、`.ocx`、`.cpl`、`.node`、`.so`、`.dylib`）。
-2. **单插件包 `<author>.<name>.suiplugin`**：预编译原生插件（`plugin.json`、入口 `.dll` / `.deps.json`、可选 `settings.html` 及 `files` 中声明的运行时附件如 `.ps1`）。
+1. **预设包 `<author>.<name>.suipreset`**：纯静态 Web 资源（`preset.json`、`ui/` 或静态 `entry`、`defaults*`、`settings/`、`preview`、可选 `source/`），**严禁包含任何原生可执行、快捷方式或脚本文件**（`.dll`、`.exe`、`.ps1`、`.psm1`、`.psd1`、`.ps1xml`、`.bat`、`.cmd`、`.vbs`、`.vbe`、`.jse`、`.com`、`.msi`、`.msp`、`.msix`、`.appx`、`.scr`、`.pif`、`.lnk`、`.url`、`.reg`、`.hta`、`.wsf`、`.wsh`、`.msc`、`.scf`、`.inf`、`.cab`、`.jar`、`.sys`、`.ocx`、`.cpl`、`.node`、`.so`、`.dylib`）。
+2. **单插件包 `<author>.<name>.suiplugin`**：预编译原生插件（`plugin.json`、入口 `.dll` / `.deps.json`、依赖 DLL、可选 `settings.html` 及 `files` 中声明的运行时附件如 `.ps1`）。
 3. **组合包容器 `<author>.<name>.suipack`**：容器型 ZIP，根目录包含 `pack.json`（描述包名、作者、版本与条目清单）以及若干标准 `<author>.<name>.suiplugin` / `<author>.<name>.suipreset` 子包文件：
 
 ~~~json

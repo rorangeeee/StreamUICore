@@ -55,17 +55,26 @@ async function makePlugin(name, id) {
   });
 }
 
-async function makePreset(id, list, required = [], failBuild = false) {
+async function makePreset(id, list, required = [], failBuild = false, buildKind = 'vite') {
   const name = 'preset-' + id;
-  const files = {
-    'preset.json': json({ id, name, version: '1.0.0', formatVersion: 1, sdkVersion: 2, defaultScene: 'live',
-      scenes: [{ id: 'live', name: 'Live', entry: 'ui/index.html' }],
-      plugins: required.map(plugin => ({ id: plugin, minimumVersion: '1.0.0', required: true })) }),
-    'package.json': json({ name, version: '1.0.0', scripts: { build: 'node build.mjs' } }),
-    'package-lock.json': json({ name, version: '1.0.0', lockfileVersion: 3, packages: { '': { name, version: '1.0.0' } } }),
-    'build.mjs': failBuild ? 'throw Error("fixture build failed");' :
-      'import { mkdir, writeFile } from "node:fs/promises"; await mkdir("ui"); await writeFile("ui/index.html", "<!doctype html><title>Git install</title>");',
+  const author = id.includes('.') ? id.split('.')[0] : undefined;
+  const manifest = {
+    id, name, version: '1.0.0', formatVersion: 1, sdkVersion: 2, defaultScene: 'live',
+    scenes: [{ id: 'live', name: 'Live', entry: 'ui/index.html' }],
+    plugins: required.map(plugin => ({ id: plugin, minimumVersion: '1.0.0', required: true })),
+    ...(author ? { author } : {}),
+    ...(buildKind === 'none' ? { build: { kind: 'none' } } : {}),
   };
+  const files = { 'preset.json': json(manifest) };
+  if (buildKind === 'none') {
+    await mkdir(path.join(repos, name, 'ui'), { recursive: true });
+    files['ui/index.html'] = '<!doctype html><title>Static Git install</title>';
+  } else {
+    files['package.json'] = json({ name, version: '1.0.0', scripts: { build: 'node build.mjs' } });
+    files['package-lock.json'] = json({ name, version: '1.0.0', lockfileVersion: 3, packages: { '': { name, version: '1.0.0' } } });
+    files['build.mjs'] = failBuild ? 'throw Error("fixture build failed");' :
+      'import { mkdir, writeFile } from "node:fs/promises"; await mkdir("ui"); await writeFile("ui/index.html", "<!doctype html><title>Git install</title>");';
+  }
   if (list !== null) files['plugins.txt'] = list;
   await createRepo(name, files);
   return repo(name);
@@ -83,6 +92,7 @@ await makePlugin('standalone-repo', 'standalone');
 await makePlugin('provider-repo', 'provider');
 await makePlugin('rollback-repo', 'rollback');
 const good = await makePreset('good', repo('standalone-repo') + '\n\n' + repo('provider-repo') + '\n' + repo('provider-repo') + '\n', ['standalone', 'provider']);
+const staticPreset = await makePreset('when.static-live', '', [], false, 'none');
 const missingList = await makePreset('missing-list', null);
 const missingDependency = await makePreset('missing-dependency', '', ['provider']);
 const brokenBuild = await makePreset('broken-build', repo('rollback-repo'), ['rollback'], true);
@@ -118,6 +128,8 @@ try {
   assert.deepEqual(await readdir(presets), ['good']);
   assert.deepEqual((await readdir(plugins)).sort(), ['provider', 'standalone']);
   assert.equal((await request('/api/state')).preset.id, 'good');
+  assert.deepEqual(await install(staticPreset), { kind: 'preset', id: 'when.static-live', name: 'preset-when.static-live' });
+  assert.equal((await request('/api/presets/activate', 'POST', { id: 'when.static-live' })).scene.activeId, 'when.static-live__live');
   assert.match((await install('ext::echo unsafe', 400)).error, /Git 仓库地址/);
   const fromOutput = await fetch('http://127.0.0.1:' + obsPort + '/api/extensions/install', { method: 'POST', headers, body: json({ repository: good }) });
   assert.equal(fromOutput.status, 404);

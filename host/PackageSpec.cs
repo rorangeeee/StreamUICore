@@ -17,9 +17,11 @@ public static class PackageSpec
 {
     public static readonly HashSet<string> ForbiddenPresetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".dll", ".exe", ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".vbs", ".vbe",
-        ".com", ".msi", ".msp", ".scr", ".pif", ".reg", ".hta", ".wsf", ".wsh",
-        ".sys", ".ocx", ".cpl", ".node", ".so", ".dylib"
+        ".dll", ".exe", ".ps1", ".psm1", ".psd1", ".ps1xml", ".bat", ".cmd",
+        ".vbs", ".vbe", ".jse", ".com", ".msi", ".msp", ".msix", ".appx",
+        ".scr", ".pif", ".lnk", ".url", ".reg", ".hta", ".wsf", ".wsh",
+        ".msc", ".scf", ".inf", ".cab", ".jar", ".sys", ".ocx", ".cpl",
+        ".node", ".so", ".dylib"
     };
 
     public static bool TryParsePackageFileName(string fileName, out ParsedPackageName? parsed)
@@ -66,9 +68,10 @@ public static class PackageSpec
         return !string.IsNullOrEmpty(extension) && ForbiddenPresetExtensions.Contains(extension);
     }
 
-    public static void ValidateAuthorAndId(string id, string author, bool requireAuthor = false)
+    public static void ValidateAuthorAndId(string? id, string? author, bool requireAuthor = false)
     {
-        if (requireAuthor && string.IsNullOrEmpty(author)) throw new ArgumentException("清单缺少 author 字段。");
+        if (string.IsNullOrEmpty(id)) throw new ArgumentException("清单缺少 id 字段。");
+        if ((requireAuthor || id.Contains('.')) && string.IsNullOrEmpty(author)) throw new ArgumentException("清单缺少 author 字段。");
         if (!string.IsNullOrEmpty(author))
         {
             if (!HostSettings.IsSlug(author)) throw new ArgumentException("author 必须为小写字母、数字和短横线组成的标识。");
@@ -81,7 +84,8 @@ public static class PackageSpec
     public static PackManifest ValidatePackManifest(PackManifest manifest, ParsedPackageName? expected = null)
     {
         if (manifest.FormatVersion != 1) throw new ArgumentException("组合包格式版本不受支持。");
-        if (manifest.Author is null || manifest.License is null || manifest.Description is null || manifest.License.Length > 100)
+        if (manifest.Id is null || manifest.Author is null || manifest.License is null || manifest.Description is null
+            || manifest.Version is null || manifest.License.Length > 100)
             throw new ArgumentException("组合包清单元数据无效。");
         ValidateAuthorAndId(manifest.Id, manifest.Author, requireAuthor: true);
         if (expected is not null && (manifest.Id != expected.Id || manifest.Author != expected.Author))
@@ -95,8 +99,8 @@ public static class PackageSpec
         var seenEntries = new HashSet<(string Kind, string Id)>();
         foreach (var entry in manifest.Entries)
         {
-            if (entry is null || entry.Kind is not ("plugin" or "preset") || string.IsNullOrWhiteSpace(entry.Name)
-                || !Version.TryParse(entry.Version, out _) || !IsSha256(entry.Sha256)
+            if (entry is null || entry.Kind is not ("plugin" or "preset") || entry.Id is null || entry.File is null || entry.Version is null
+                || string.IsNullOrWhiteSpace(entry.Name) || !Version.TryParse(entry.Version, out _) || !IsSha256(entry.Sha256)
                 || !TryParsePackageFileName(entry.File, out var parsed) || parsed is null)
                 throw new ArgumentException("组合包条目无效。");
             var expectedKind = entry.Kind == "plugin" ? PackageKind.Plugin : PackageKind.Preset;

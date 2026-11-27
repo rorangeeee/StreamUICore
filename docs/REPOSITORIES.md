@@ -42,7 +42,7 @@ when.desktop-audio/
   DesktopAudio.deps.json
 ```
 
-`plugin.json` 声明 `"build": {"kind":"dotnet","project":"DesktopAudio.csproj","sdkVersion":1}`，建议同时声明 `"author"`、`"license"` 与 `"sdkVersion": 1`；若运行期依赖额外的脚本或资源文件（如 `MediaSession.ps1`），应在 `"files": ["MediaSession.ps1"]` 中列出相对路径以便打入 `.suiplugin` 发行包。保留插件依赖的资源和脚本源码；不得引用 Core 源码或依赖其源码目录结构。有额外 NuGet 包时须提交锁定文件并说明还原方式。
+`plugin.json` 声明 `"build": {"kind":"dotnet","project":"DesktopAudio.csproj","sdkVersion":1}`，建议同时声明 `"author"`、`"license"` 与 `"sdkVersion": 1`；源码仓库本地目录名可使用短名或完整 `<author>.<name>`（Core 安装后统一位于 `plugins/<id>/`）。若有第三方 NuGet 依赖，须确保 `build.ps1` 将其运行时 DLL 复制到 `plugin.json` 旁（`pack-plugin.ps1` 会自动收集 `.deps.json` 中引用且存在于插件目录的运行 DLL，并排除共享的 `StreamUI.Contracts.dll`）；若运行期还依赖额外的脚本或资源文件（如 `MediaSession.ps1`），应在 `"files": ["MediaSession.ps1"]` 中列出相对路径以便打入 `.suiplugin` 发行包。保留插件依赖的资源和脚本源码；不得引用 Core 源码或依赖其源码目录结构。有额外 NuGet 包时须提交锁定文件并说明还原方式。
 
 构建命令：`powershell.exe -NoProfile -File build.ps1 -SdkPath <SDK目录>`。输出的程序集和依赖描述放在清单声明的位置。更新前先停用使用它的预设/插件，退出 Core，再更新源码和构建，最后启动 Core。Core 直接加载安装目录，不再复制一个用户目录副本。
 

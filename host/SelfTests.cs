@@ -37,6 +37,8 @@ internal static class SelfTests
             "rejects non-conforming package file names");
         check(PackageSpec.ShortId("when.obs-scenes") == "obs-scenes" && PackageSpec.ShortId("uptime") == "uptime",
             "ShortId strips author prefix for UI display");
+        check(new[] { "a.lnk", "a.jar", "a.msix", "a.jse", "a.ps1xml", "a.cab" }.All(PackageSpec.IsForbiddenPresetPath),
+            "IsForbiddenPresetPath blocks extended executable and shortcut extensions");
 
         var root = Path.Combine(Path.GetDirectoryName(report)!, "spec-test-" + Guid.NewGuid().ToString("N"));
         try
@@ -59,6 +61,7 @@ internal static class SelfTests
 
             foreach (var invalid in new[]
             {
+                validPreset with { Author = "" },
                 validPreset with { Author = "other" },
                 validPreset with { Preview = "missing.png" },
                 validPreset with { Preview = "index.html" },
@@ -83,6 +86,7 @@ internal static class SelfTests
             foreach (var badPlugin in new[]
             {
                 new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], SdkVersion: 2),
+                new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], Author: ""),
                 new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], Author: "other"),
                 new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], Files: ["../escape.ps1"]),
             })
@@ -96,10 +100,17 @@ internal static class SelfTests
             var pack = new PackManifest(1, "when.starter", "when", "Starter", "1.0.0", "Bundle", "MIT",
                 [new("plugin", "when.obs-scenes.suiplugin", "when.obs-scenes", "OBS Scenes", "1.0.1", sha)]);
             check(PackageSpec.ValidatePackManifest(pack, packPkg).Id == "when.starter", "PackageSpec validates pack.json manifest");
-            var packRejected = false;
-            try { PackageSpec.ValidatePackManifest(pack with { Entries = [new("plugin", "other.obs-scenes.suiplugin", "when.obs-scenes", "OBS", "1.0.1", sha)] }, packPkg); }
-            catch (ArgumentException) { packRejected = true; }
-            check(packRejected, "PackageSpec rejects pack entry filename/id mismatch");
+            foreach (var badPack in new[]
+            {
+                pack with { Entries = [new("plugin", "other.obs-scenes.suiplugin", "when.obs-scenes", "OBS", "1.0.1", sha)] },
+                pack with { Id = null! },
+            })
+            {
+                var packRejected = false;
+                try { PackageSpec.ValidatePackManifest(badPack, packPkg); }
+                catch (ArgumentException) { packRejected = true; }
+                check(packRejected, "PackageSpec rejects invalid pack manifest or null id with ArgumentException");
+            }
         }
         finally
         {

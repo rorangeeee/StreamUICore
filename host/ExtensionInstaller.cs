@@ -108,9 +108,12 @@ internal sealed class ExtensionInstaller(SettingsStore store, SemaphoreSlim muta
 
         if (!installed)
         {
-            await Run("安装预设的 npm 依赖", "cmd.exe", ["/d", "/c", "npm.cmd", "ci"], checkout, cancellation);
-            await Run("构建预设", "cmd.exe", ["/d", "/c", "npm.cmd", "run", "build"], checkout, cancellation);
-            manifest = PresetCatalog.ReadManifest(checkout, manifest.Id);
+            if (!string.Equals(manifest.Build?.Kind, "none", StringComparison.Ordinal))
+            {
+                await Run("安装预设的 npm 依赖", "cmd.exe", ["/d", "/c", "npm.cmd", "ci"], checkout, cancellation);
+                await Run("构建预设", "cmd.exe", ["/d", "/c", "npm.cmd", "run", "build"], checkout, cancellation);
+                manifest = PresetCatalog.ReadManifest(checkout, manifest.Id);
+            }
             PresetCatalog.ValidateFiles(checkout, manifest);
             placements.Add(new(checkout, destination));
         }
