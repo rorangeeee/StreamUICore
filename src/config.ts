@@ -1,4 +1,5 @@
 import './config.css';
+import { setupPackageImport } from './package-import.ts';
 import { createClient, request } from './sdk/client.ts';
 import type { CoreSettings, PluginInfo, PresetInfo, PublicState } from './sdk/contracts.ts';
 
@@ -280,5 +281,33 @@ async function initialize(): Promise<void> {
   try { await initializing; } finally { initializing = null; }
 }
 tab('settings'); void initialize().catch(failure);
+setupPackageImport({
+  async onImported(result) {
+    await catalog(true);
+    const preset = result.installed.find(item => item.kind === 'preset');
+    const plugin = result.installed.find(item => item.kind === 'plugin');
+    if (result.activatedPresetId) {
+      select('preset-picker').value = result.activatedPresetId;
+      tab('preview');
+      feedback(result.restartRequired
+        ? `已安装并启用「${preset?.name ?? result.activatedPresetId}」。部分运行中插件需重启 Core 完成替换。`
+        : `已安装并启用「${preset?.name ?? result.activatedPresetId}」。`);
+    } else if (preset) {
+      select('preset-picker').value = preset.id;
+      tab('preview');
+      feedback(result.restartRequired
+        ? `已安装「${preset.name}」。部分运行中插件需重启 Core 后再启用预设。`
+        : `已安装「${preset.name}」。点击「启用预设」即可切换直播画面。`);
+    } else if (plugin) {
+      section = 'plugin';
+      settingsPluginId = plugin.id;
+      tab('settings');
+      renderSelection();
+      feedback(result.restartRequired
+        ? `已暂存「${plugin.name}」的升级包，请重启 StreamUI Core 完成替换。`
+        : `已安装「${plugin.name}」${result.installed.length > 1 ? `等 ${result.installed.length} 个插件` : ''}。`);
+    }
+  },
+});
 addEventListener('pagehide', () => { preview?.stop(); live.stop(); const id = previewId; previewId = ''; if (id) void request('/api/previews/' + id, 'DELETE').catch(() => {}); });
 addEventListener('pageshow', () => { live.start(); if (!previewId) void initialize().catch(failure); });

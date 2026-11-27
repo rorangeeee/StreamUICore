@@ -18,7 +18,9 @@
       </div>
       <div class="header-actions">
         <div class="host-connection"><span class="status-dot" id="connection-dot"></span><span id="connection-status" role="status">正在连接 Host</span></div>
-        <button class="button" id="toggle-install" type="button" aria-controls="extension-install" aria-expanded="false">从 Git 安装</button>
+        <button class="button primary" id="import-package-btn" type="button">导入包</button>
+        <input id="package-file-input" type="file" accept=".suipreset,.suiplugin,.suipack" multiple hidden>
+        <button class="button quiet" id="toggle-install" type="button" aria-controls="extension-install" aria-expanded="false">从 Git 安装</button>
       </div>
     </header>
     <section class="extension-install" id="extension-install" aria-label="从 Git 安装" hidden>
@@ -73,6 +75,29 @@
       </section>
     </div>
   </div>
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-overlay-box">
+      <strong>松开以导入扩展包</strong>
+      <span>支持 .suipreset 预设包、.suiplugin 插件包、.suipack 组合包（可一次拖入多个）</span>
+    </div>
+  </div>
+  <dialog id="package-dialog" class="package-dialog" aria-labelledby="package-dialog-title">
+    <div class="package-dialog-head">
+      <div>
+        <h2 id="package-dialog-title">安装扩展包</h2>
+        <p class="help">可继续拖入 .suiplugin 或 .suipack 补齐缺失依赖。</p>
+      </div>
+      <button id="package-dialog-close" class="button quiet" type="button" aria-label="关闭">关闭</button>
+    </div>
+    <div id="package-dialog-body" class="package-dialog-body"></div>
+    <div class="package-dialog-foot">
+      <p id="package-dialog-status" role="status"></p>
+      <div class="package-dialog-actions">
+        <button id="package-dialog-cancel" class="button" type="button">取消</button>
+        <button id="package-dialog-confirm" class="button primary" type="button">确认安装</button>
+      </div>
+    </div>
+  </dialog>
   <div id="feedback" class="feedback" role="status" hidden></div><script type="module" src="/src/config.ts"></script>
 </body>
 </html>

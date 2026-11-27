@@ -34,3 +34,30 @@ export interface CoreSettings { enabledPlugins: string[] }
 export interface SceneSelection { animate?: boolean; cue?: string; startedAt?: number }
 export interface TransitionContext { container: HTMLElement; from: SceneSlot | null; to: SceneSlot; signal: AbortSignal; covered(): void }
 export interface TransitionModule { play(context: TransitionContext): Promise<void> }
+export interface PackageDependencyStatus {
+  id: string; shortId: string; minimumVersion: string; required: boolean;
+  installed: boolean; installedVersion: string | null; satisfied: boolean;
+  packageUrl: string; sha256: string;
+}
+export interface PackageInspectEntry {
+  kind: 'preset' | 'plugin'; file: string; id: string; shortId: string; author: string; name: string;
+  version: string; description: string; license: string; sha256: string;
+  installedVersion: string | null; isUpgrade: boolean; selectedByDefault: boolean;
+  assembly: string; capabilities: string[]; previewDataUrl: string; fonts: string[];
+  sceneCount: number; dependencies: PackageDependencyStatus[];
+}
+export interface PackageInspectResult {
+  fileName: string; sha256: string; size: number; kind: 'preset' | 'plugin' | 'pack';
+  id: string; shortId: string; author: string; name: string; version: string;
+  description: string; license: string; installedVersion: string | null; isUpgrade: boolean;
+  previewDataUrl: string; fonts: string[]; sceneCount: number;
+  dependencies: PackageDependencyStatus[]; assembly: string; capabilities: string[];
+  entries: PackageInspectEntry[];
+}
+export interface PackageImportInstalledItem {
+  kind: 'preset' | 'plugin'; id: string; shortId: string; name: string;
+  version: string; previousVersion: string | null; restartRequired: boolean;
+}
+export interface PackageImportResult {
+  installed: PackageImportInstalledItem[]; activatedPresetId: string | null; restartRequired: boolean;
+}
