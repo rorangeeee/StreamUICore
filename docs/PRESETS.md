@@ -27,7 +27,7 @@
 }
 ~~~
 
-目录名与清单 `id` 相同。新规范及公开发行包统一使用 `<author>.<name>` 命名空间（`author` 与 `name` 均使用 1–30 位小写字母、数字和短横线；带命名空间的 `id` 必须同时显式声明匹配的 `author`），同时向后兼容旧版无命名空间的短 ID（`demo` 等）；UI 侧优先展示 `name`，显示技术 ID 时可剥离 `author.` 前缀。局部场景 ID 与 `runtimeGroup` 仍使用 1–30 位小写字母、数字和横线，全局场景 ID 为 `<preset-id>__<scene-id>`。所有资源必须是仓库内的相对路径，不允许绝对路径、URL、`..` 或符号链接。`settingsPage`、`defaults`、`sidebarPage`、`preview`、`fonts`、`license` 可省略；声明的文件必须存在。
+目录名优先使用完整清单 `id`；为了兼容源码开发目录，Core 也接受目录名为短名（即 `id == "<author>.<目录名>"`）。新规范及公开发行包统一使用 `<author>.<name>` 命名空间（`author` 与 `name` 均使用 1–30 位小写字母、数字和短横线；带命名空间的 `id` 必须同时显式声明匹配的 `author`），同时向后兼容旧版无命名空间的短 ID（`demo` 等）；若从旧版短 ID 升级到命名空间 ID，可在清单中声明 `"legacyId": "<旧短ID>"`，Core 启动或升级包时会自动迁移 `core-settings.json`、`preset-settings` 与 `scene-settings`。UI 侧优先展示 `name`，显示技术 ID 时可剥离 `author.` 前缀。局部场景 ID 与 `runtimeGroup` 仍使用 1–30 位小写字母、数字和横线，全局场景 ID 为 `<preset-id>__<scene-id>`。所有资源必须是仓库内的相对路径，不允许绝对路径、URL、`..` 或符号链接。`settingsPage`、`defaults`、`sidebarPage`、`preview`、`fonts`、`license`、`legacyId` 可省略；声明的文件必须存在。
 
 - `preview`：可选封面图相对路径，支持 `.png` 或 `.webp`。
 - `fonts`：可选字体名称数组（最多 32 项），供配置页与诊断提示检查本机字体是否可用。
@@ -100,7 +100,7 @@ plugins 声明启用时检查的插件 ID、最低版本、必需状态，以及
 }
 ~~~
 
-`packageUrl` 必须为 `https://` 地址（本地调试允许 `http://127.0.0.1` / `http://localhost`）。在 `plugins.txt` 中列出必需插件的 Git 仓库地址；Core 从 Git 安装时读取该文件，启用预设时检查版本并启动必需插件。OBS 插件提供连接和事件。LATENITE 在各场景参数中声明 `obsSceneName`，其组件监听 `plugin.obs-scenes.scene-changed`（以及带命名空间时的对应插件 ID）；只有非空且匹配的场景才切换并播放动效。未匹配的事件不改变输出，也不播放动效。预览组件不执行实际 OBS 联动。
+`packageUrl` 必须为 `https://` 地址（本地调试允许 `http://127.0.0.1` / `http://localhost`）。在 `plugins.txt` 中列出必需插件的 Git 仓库地址；Core 从 Git 安装时读取该文件，启用预设时检查版本并启动必需插件。OBS 插件提供连接和事件。LATENITE 在各场景参数中声明 `obsSceneName`，其组件监听 `plugin.when.obs-scenes.scene-changed`；只有非空且匹配的场景才切换并播放动效。未匹配的事件不改变输出，也不播放动效。预览组件不执行实际 OBS 联动。
 
 其他组件按需订阅 laplace、desktop-audio、system-media 数据。连接参数保存在插件 scope，视觉与业务逻辑不进入 Core。
 

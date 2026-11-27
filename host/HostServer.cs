@@ -49,8 +49,17 @@ public sealed class HostServer : IAsyncDisposable
     private JsonObject SceneDefaults(SceneSlot scene)
     {
         if (scene.Defaults == "") return new();
-        var file = scene.Defaults.StartsWith("presets/", StringComparison.Ordinal)
-            ? Path.Combine(presets.Root, scene.Defaults["presets/".Length..]) : Path.Combine(content.Root, scene.Defaults);
+        string file;
+        if (scene.Defaults.StartsWith("presets/", StringComparison.Ordinal))
+        {
+            var rest = scene.Defaults["presets/".Length..];
+            var slash = rest.IndexOf('/');
+            var presetId = slash > 0 ? rest[..slash] : "";
+            var relative = slash > 0 ? rest[(slash + 1)..] : rest;
+            var folder = presets.TryGetFolder(presetId, out var actual) ? actual : presetId;
+            file = Path.Combine(presets.Root, folder, relative);
+        }
+        else file = Path.Combine(content.Root, scene.Defaults);
         return JsonSettings.Object(File.ReadAllText(file));
     }
     public HostServer(SettingsStore store, string webRoot, int obsPort, int configPort)
@@ -182,7 +191,7 @@ public sealed class HostServer : IAsyncDisposable
                 await using (var target = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
                     await file.CopyToAsync(target, request.HttpContext.RequestAborted);
                 var result = await packageInstaller.Import(temp, file.FileName, selected, activate,
-                    id => ActivatePresetInternal(id, broadcast: false), Broadcast, request.HttpContext.RequestAborted);
+                    id => ActivatePresetInternal(id, broadcast: false), MigrateLegacyIds, Broadcast, request.HttpContext.RequestAborted);
                 return Results.Json(result, SettingsStore.Json);
             }
             finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } }
@@ -190,7 +199,7 @@ public sealed class HostServer : IAsyncDisposable
         app.MapPost("/api/packages/import-url", async (HttpRequest request) => {
             var body = await request.ReadFromJsonAsync<PackageUrlRequest>() ?? throw new ArgumentException("请提供插件下载地址。");
             var result = await packageInstaller.ImportFromUrl(body.Url, body.ExpectedId, body.ExpectedSha256,
-                Broadcast, request.HttpContext.RequestAborted);
+                MigrateLegacyIds, Broadcast, request.HttpContext.RequestAborted);
             return Results.Json(result, SettingsStore.Json);
         });
         app.MapGet("/api/presets/{id}/settings", (string id) => Results.Json(presets.ReadSettings(id), SettingsStore.Json));
@@ -244,6 +253,24 @@ public sealed class HostServer : IAsyncDisposable
             if (context.Request.Path == "/config.html" && context.Connection.LocalPort != configPort) { context.Response.StatusCode = 404; return; }
             await next(context);
         });
+        app.Use(async (context, next) => {
+            var requestPath = context.Request.Path.Value ?? "";
+            if (requestPath.StartsWith("/user/plugins/", StringComparison.Ordinal))
+            {
+                var tail = requestPath["/user/plugins/".Length..];
+                var slash = tail.IndexOf('/');
+                if (slash > 0 && plugins.TryGetFolder(tail[..slash], out var folder) && folder != tail[..slash])
+                    context.Request.Path = new PathString("/user/plugins/" + folder + tail[slash..]);
+            }
+            else if (requestPath.StartsWith("/user/presets/", StringComparison.Ordinal))
+            {
+                var tail = requestPath["/user/presets/".Length..];
+                var slash = tail.IndexOf('/');
+                if (slash > 0 && presets.TryGetFolder(tail[..slash], out var folder) && folder != tail[..slash])
+                    context.Request.Path = new PathString("/user/presets/" + folder + tail[slash..]);
+            }
+            await next(context);
+        });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(content.Scenes), RequestPath = "/user/scenes" });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(presets.Root), RequestPath = "/user/presets" });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(content.Plugins), RequestPath = "/user/plugins" });
@@ -282,9 +309,51 @@ public sealed class HostServer : IAsyncDisposable
         }
         return State(output);
     }
+    private async Task MigrateLegacyIds()
+    {
+        plugins.MigrateLegacyData();
+        presets.MigrateLegacyData();
+        var current = store.Current;
+        var pluginMap = plugins.LegacyIdMap;
+        var mappedPlugins = current.EnabledPlugins
+            .Select(id => pluginMap.GetValueOrDefault(id, id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var next = current with { EnabledPlugins = mappedPlugins };
+        var changed = !mappedPlugins.SequenceEqual(current.EnabledPlugins, StringComparer.Ordinal);
+
+        if (current.ActivePresetId is { } oldPresetId && presets.LegacyManifestMap.TryGetValue(oldPresetId, out var newManifest))
+        {
+            changed = true;
+            string? mappedScene = null;
+            if (current.SelectedSceneId is { } oldScene && oldScene.StartsWith(oldPresetId + "__", StringComparison.Ordinal))
+                mappedScene = PresetCatalog.SceneId(newManifest.Id, oldScene[(oldPresetId.Length + 2)..]);
+            try
+            {
+                var applied = presets.Apply(next, newManifest.Id, plugins.Status);
+                next = mappedScene is not null && applied.Scenes.Any(s => s.Id == mappedScene && s.Role == "scene")
+                    ? applied with { SelectedSceneId = mappedScene }
+                    : applied;
+            }
+            catch (ArgumentException)
+            {
+                next = next with { ActivePresetId = newManifest.Id, Scenes = [], SelectedSceneId = null };
+            }
+        }
+
+        if (changed)
+        {
+            var coreFile = Path.Combine(store.DirectoryPath, "core-settings.json");
+            var backupFile = Path.Combine(store.DirectoryPath, "core-settings.pre-namespace.json");
+            if (File.Exists(coreFile) && !File.Exists(backupFile)) File.Copy(coreFile, backupFile);
+            await store.Save(next);
+        }
+    }
     public async Task Start()
     {
         PackageInstaller.ApplyPendingUpgrades(store);
+        await plugins.Discover(store.Current.EnabledPlugins);
+        await MigrateLegacyIds();
         await plugins.Reload(store.Current.EnabledPlugins);
         if (store.Current.ActivePresetId is { } presetId) {
             try {

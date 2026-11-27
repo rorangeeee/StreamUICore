@@ -14,7 +14,7 @@ public record PresetManifest(int FormatVersion, int SdkVersion, string Id, strin
     string Description, PresetScene[] Scenes, string DefaultScene,
     string SettingsPage = "", string Defaults = "", PresetDependency[]? Plugins = null, string SidebarPage = "",
     PresetTrayControl[]? TrayControls = null, string Author = "", string License = "", string Preview = "",
-    string[]? Fonts = null, PresetBuild? Build = null);
+    string[]? Fonts = null, PresetBuild? Build = null, string LegacyId = "");
 public record PresetInfo(string Id, string Name, string Version, string Description, int SceneCount,
     PresetDependency[] Plugins, bool Available, string? Error, string Author = "", string License = "",
     string Preview = "", string[]? Fonts = null);
@@ -22,6 +22,7 @@ public record PresetInfo(string Id, string Name, string Version, string Descript
 public sealed class PresetCatalog
 {
     private readonly Dictionary<string, PresetManifest> manifests = new();
+    private readonly Dictionary<string, string> folders = new(StringComparer.Ordinal);
     private PresetInfo[] items = [];
     private readonly string data;
     public string Root { get; }
@@ -59,10 +60,11 @@ public sealed class PresetCatalog
         var manifest = JsonSerializer.Deserialize<PresetManifest>(File.ReadAllText(Path.Combine(directory, "preset.json")), SettingsStore.Json)
             ?? throw new ArgumentException("预设清单为空。");
         if (manifest.FormatVersion != 1 || manifest.SdkVersion != 2) throw new ArgumentException("预设格式或浏览器 SDK 版本不兼容。");
-        if (!PresetId(manifest.Id) || (expectedId is not null && manifest.Id != expectedId)
+        if (!PresetId(manifest.Id) || (expectedId is not null && !PackageSpec.MatchesDirectoryName(expectedId, manifest.Id, manifest.Author))
             || string.IsNullOrWhiteSpace(manifest.Name) || !Version.TryParse(manifest.Version, out _)
             || manifest.Scenes is null || manifest.Scenes.Length is < 1 or > 100 || manifest.SettingsPage is null || manifest.Defaults is null
-            || manifest.Author is null || manifest.License is null || manifest.Preview is null || manifest.License.Length > 100)
+            || manifest.Author is null || manifest.License is null || manifest.Preview is null || manifest.LegacyId is null || manifest.License.Length > 100
+            || (manifest.LegacyId.Length > 0 && (!Slug(manifest.LegacyId) || manifest.LegacyId == manifest.Id)))
             throw new ArgumentException("预设清单无效。");
         PackageSpec.ValidateAuthorAndId(manifest.Id, manifest.Author);
         if (manifest.Fonts is not null && (manifest.Fonts.Length > 32 || manifest.Fonts.Any(font => string.IsNullOrWhiteSpace(font) || font.Length > 120)))
@@ -116,24 +118,61 @@ public sealed class PresetCatalog
     }
     public void Reload()
     {
-        manifests.Clear(); var found = new List<PresetInfo>();
+        manifests.Clear(); folders.Clear();
+        var byId = new Dictionary<string, PresetInfo>(StringComparer.Ordinal);
         if (Directory.Exists(Root)) foreach (var directory in Directory.EnumerateDirectories(Root).Order())
         {
-            var id = Path.GetFileName(directory);
+            var folder = Path.GetFileName(directory);
             if (!File.Exists(Path.Combine(directory, "preset.json"))) continue;
             try
             {
-                var manifest = ReadManifest(directory, id);
+                var manifest = ReadManifest(directory, folder);
                 ValidateFiles(directory, manifest);
-                manifests[id] = manifest;
-                var preview = manifest.Preview == "" ? "" : $"presets/{id}/{manifest.Preview}";
-                found.Add(new(id, manifest.Name, manifest.Version, manifest.Description ?? "", manifest.Scenes.Length,
-                    manifest.Plugins ?? [], true, null, manifest.Author, manifest.License, preview, manifest.Fonts ?? []));
+                if (folders.TryGetValue(manifest.Id, out var existingFolder) && (existingFolder == manifest.Id || folder != manifest.Id))
+                    continue;
+                manifests[manifest.Id] = manifest;
+                folders[manifest.Id] = folder;
+                var preview = manifest.Preview == "" ? "" : $"presets/{manifest.Id}/{manifest.Preview}";
+                byId[manifest.Id] = new(manifest.Id, manifest.Name, manifest.Version, manifest.Description ?? "", manifest.Scenes.Length,
+                    manifest.Plugins ?? [], true, null, manifest.Author, manifest.License, preview, manifest.Fonts ?? []);
             }
             catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
-            { found.Add(new(id, PackageSpec.ShortId(id), "", "", 0, [], false, error.Message, "", "", "", [])); }
+            {
+                if (!byId.ContainsKey(folder))
+                    byId[folder] = new(folder, PackageSpec.ShortId(folder), "", "", 0, [], false, error.Message, "", "", "", []);
+            }
         }
-        items = found.ToArray();
+        items = byId.Values.OrderBy(item => item.Id, StringComparer.Ordinal).ToArray();
+    }
+    public bool TryGetFolder(string id, out string folderName) => folders.TryGetValue(id, out folderName!);
+    public IReadOnlyDictionary<string, PresetManifest> LegacyManifestMap => manifests.Values
+        .Where(m => !string.IsNullOrEmpty(m.LegacyId))
+        .ToDictionary(m => m.LegacyId, m => m, StringComparer.Ordinal);
+    internal void MigrateLegacyData()
+    {
+        foreach (var manifest in manifests.Values)
+        {
+            if (string.IsNullOrEmpty(manifest.LegacyId)) continue;
+            var oldId = manifest.LegacyId;
+            var newId = manifest.Id;
+            var oldPresetFile = Path.Combine(data, "preset-settings", oldId + ".json");
+            var newPresetFile = Path.Combine(data, "preset-settings", newId + ".json");
+            if (File.Exists(oldPresetFile) && !File.Exists(newPresetFile))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(newPresetFile)!);
+                File.Copy(oldPresetFile, newPresetFile);
+            }
+            foreach (var scene in manifest.Scenes)
+            {
+                var oldSceneFile = Path.Combine(data, "scene-settings", SceneId(oldId, scene.Id) + ".json");
+                var newSceneFile = Path.Combine(data, "scene-settings", SceneId(newId, scene.Id) + ".json");
+                if (File.Exists(oldSceneFile) && !File.Exists(newSceneFile))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(newSceneFile)!);
+                    File.Copy(oldSceneFile, newSceneFile);
+                }
+            }
+        }
     }
     public PresetManifest Get(string id) => manifests.GetValueOrDefault(id) ?? throw new ArgumentException("预设不可用或不存在。");
     public object? Active(string? id)
@@ -175,7 +214,8 @@ public sealed class PresetCatalog
     private JsonObject Defaults(string id)
     {
         var manifest = Get(id);
-        return manifest.Defaults == "" ? new JsonObject() : Object(File.ReadAllText(Path.Combine(Root, id, manifest.Defaults)));
+        var folder = folders.GetValueOrDefault(id, id);
+        return manifest.Defaults == "" ? new JsonObject() : Object(File.ReadAllText(Path.Combine(Root, folder, manifest.Defaults)));
     }
     public JsonObject ReadSettings(string id)
     {

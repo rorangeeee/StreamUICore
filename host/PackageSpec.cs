@@ -52,6 +52,10 @@ public static class PackageSpec
         return dot >= 0 ? id[(dot + 1)..] : id;
     }
 
+    public static bool MatchesDirectoryName(string folderName, string id, string author) =>
+        string.Equals(folderName, id, StringComparison.Ordinal)
+        || (!string.IsNullOrEmpty(author) && string.Equals(id, $"{author}.{folderName}", StringComparison.Ordinal));
+
     public static bool IsSha256(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-fA-F]{64}\z");
 
     public static bool IsSafePackageUrl(string? value)

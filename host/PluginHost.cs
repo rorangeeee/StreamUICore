@@ -10,7 +10,7 @@ using StreamUI.Contracts;
 namespace StreamUI;
 
 public record PluginManifest(string Id, string Name, string Version, string Assembly, string Type, string[] Capabilities,
-    string SettingsPage = "", string LegacySettingsKey = "", string Author = "", string License = "", int SdkVersion = 1, string[]? Files = null);
+    string SettingsPage = "", string LegacySettingsKey = "", string Author = "", string License = "", int SdkVersion = 1, string[]? Files = null, string LegacyId = "");
 public record PluginInfo(string Id, string Name, string Version, string[] Capabilities, string SettingsPage,
     bool Enabled, string State, string? Error, IReadOnlyDictionary<string, JsonElement> Topics, string Author = "", string License = "");
 
@@ -26,9 +26,10 @@ public sealed class PluginHost : IAsyncDisposable
         }
         protected override nint LoadUnmanagedDll(string name) => resolver.ResolveUnmanagedDllToPath(name) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
     }
-    private sealed class Entry(PluginManifest manifest)
+    private sealed class Entry(PluginManifest manifest, string folderName)
     {
         public PluginManifest Manifest = manifest;
+        public string FolderName = folderName;
         public bool Enabled;
         public string State = "disabled";
         public string? Error;
@@ -66,6 +67,15 @@ public sealed class PluginHost : IAsyncDisposable
         e.Manifest.Id, e.Manifest.Name, e.Manifest.Version, e.Manifest.Capabilities, e.Manifest.SettingsPage,
         e.Enabled, e.State, e.Error, new Dictionary<string, JsonElement>(e.Topics), e.Manifest.Author, e.Manifest.License)).ToArray();
     public bool Contains(string id) => entries.ContainsKey(id);
+    public bool TryGetFolder(string id, out string folderName)
+    {
+        if (entries.TryGetValue(id, out var entry)) { folderName = entry.FolderName; return true; }
+        folderName = "";
+        return false;
+    }
+    public IReadOnlyDictionary<string, string> LegacyIdMap => entries.Values
+        .Where(e => e.Error is null && !string.IsNullOrEmpty(e.Manifest.LegacyId))
+        .ToDictionary(e => e.Manifest.LegacyId, e => e.Manifest.Id, StringComparer.Ordinal);
     private static void ValidateTopic(string topic)
     {
         if (!Regex.IsMatch(topic, "^[a-z0-9][a-z0-9._-]{0,79}$")) throw new ArgumentException("事件名称无效。");
@@ -87,10 +97,11 @@ public sealed class PluginHost : IAsyncDisposable
         var manifest = JsonSerializer.Deserialize<PluginManifest>(await File.ReadAllTextAsync(Path.Combine(directory, "plugin.json"), cancellation), SettingsStore.Json)
             ?? throw new ArgumentException("插件清单为空。");
         if (manifest.SdkVersion != 1) throw new ArgumentException("插件原生 SDK 版本不兼容，需要 SDK 1。");
-        if (!HostSettings.IsId(manifest.Id) || (expectedId is not null && manifest.Id != expectedId)
+        if (!HostSettings.IsId(manifest.Id) || (expectedId is not null && !PackageSpec.MatchesDirectoryName(expectedId, manifest.Id, manifest.Author))
             || string.IsNullOrWhiteSpace(manifest.Name) || string.IsNullOrWhiteSpace(manifest.Version)
             || string.IsNullOrWhiteSpace(manifest.Type) || manifest.Capabilities is null || manifest.SettingsPage is null
-            || manifest.Author is null || manifest.License is null || manifest.License.Length > 100
+            || manifest.Author is null || manifest.License is null || manifest.LegacyId is null || manifest.License.Length > 100
+            || (manifest.LegacyId.Length > 0 && (!HostSettings.IsSlug(manifest.LegacyId) || manifest.LegacyId == manifest.Id))
             || manifest.Capabilities.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 100)) throw new ArgumentException("插件清单无效。");
         PackageSpec.ValidateAuthorAndId(manifest.Id, manifest.Author);
         ValidateFile(manifest.Assembly, ".dll");
@@ -122,26 +133,55 @@ public sealed class PluginHost : IAsyncDisposable
     }
     internal async Task Discover(string[] enabled)
     {
-        foreach (var directory in Directory.EnumerateDirectories(content.Plugins))
+        if (!Directory.Exists(content.Plugins)) return;
+        foreach (var directory in Directory.EnumerateDirectories(content.Plugins).Order())
         {
-            var id = Path.GetFileName(directory);
-            if (!HostSettings.IsId(id) || entries.ContainsKey(id) || !File.Exists(Path.Combine(directory, "plugin.json"))) continue;
+            var folder = Path.GetFileName(directory);
+            if (!HostSettings.IsId(folder) || !File.Exists(Path.Combine(directory, "plugin.json"))) continue;
             try
             {
-                var manifest = await ReadManifest(directory, id);
-                entries[id] = new(manifest) { Enabled = enabled.Contains(id) };
+                var manifest = await ReadManifest(directory, folder);
+                if (entries.TryGetValue(manifest.Id, out var existing) && (existing.FolderName == manifest.Id || folder != manifest.Id)) continue;
+                entries[manifest.Id] = new(manifest, folder) { Enabled = enabled.Contains(manifest.Id) };
                 var legacy = Path.Combine(content.Root, "core-settings.v1.json");
                 if (!string.IsNullOrEmpty(manifest.LegacySettingsKey) && File.Exists(legacy)
-                    && !File.Exists(Path.Combine(content.Root, "plugin-settings", id + ".json"))) {
+                    && !File.Exists(Path.Combine(content.Root, "plugin-settings", manifest.Id + ".json"))) {
                     using var prior = JsonDocument.Parse(await File.ReadAllTextAsync(legacy));
-                    if (prior.RootElement.TryGetProperty(manifest.LegacySettingsKey, out var values)) await content.SaveSettings("plugin", id, values);
+                    if (prior.RootElement.TryGetProperty(manifest.LegacySettingsKey, out var values)) await content.SaveSettings("plugin", manifest.Id, values);
                 }
             }
             catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
             {
-                entries[id] = new(new(id, PackageSpec.ShortId(id), "", "", "", [])) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
+                entries.TryAdd(folder, new(new(folder, PackageSpec.ShortId(folder), "", "", "", []), folder) { Enabled = enabled.Contains(folder), State = "error", Error = error.Message });
             }
         }
+    }
+    internal void MigrateLegacyData()
+    {
+        foreach (var entry in entries.Values)
+        {
+            if (entry.Error is not null || string.IsNullOrEmpty(entry.Manifest.LegacyId)) continue;
+            var oldId = entry.Manifest.LegacyId;
+            var newId = entry.Manifest.Id;
+            var oldSettings = Path.Combine(content.Root, "plugin-settings", oldId + ".json");
+            var newSettings = Path.Combine(content.Root, "plugin-settings", newId + ".json");
+            if (File.Exists(oldSettings) && !File.Exists(newSettings))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(newSettings)!);
+                File.Copy(oldSettings, newSettings);
+            }
+            var oldData = Path.Combine(content.Root, "plugin-data", oldId);
+            var newData = Path.Combine(content.Root, "plugin-data", newId);
+            if (Directory.Exists(oldData) && !Directory.Exists(newData)) CopyDirectory(oldData, newData);
+        }
+    }
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+        foreach (var dir in Directory.EnumerateDirectories(source))
+            CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
     public async Task Reload(string[] enabled)
     {
@@ -156,7 +196,7 @@ public sealed class PluginHost : IAsyncDisposable
         try
         {
             entry.State = "starting"; entry.Error = null;
-            var root = Path.Combine(content.Plugins, entry.Manifest.Id);
+            var root = Path.Combine(content.Plugins, entry.FolderName);
             entry.Lifetime = new();
             entry.Loader = new(Path.GetFullPath(Path.Combine(root, entry.Manifest.Assembly)));
             var assembly = entry.Loader.LoadFromAssemblyPath(Path.GetFullPath(Path.Combine(root, entry.Manifest.Assembly)));
@@ -220,19 +260,30 @@ public sealed class PluginHost : IAsyncDisposable
     internal async Task RefreshPlugin(string id, string[] enabled)
     {
         if (entries.TryRemove(id, out var previous)) await Stop(previous);
-        var directory = Path.Combine(content.Plugins, id);
+        var folder = id;
+        var directory = Path.Combine(content.Plugins, folder);
+        if (!File.Exists(Path.Combine(directory, "plugin.json")))
+        {
+            var shortId = PackageSpec.ShortId(id);
+            if (shortId != id && File.Exists(Path.Combine(content.Plugins, shortId, "plugin.json")))
+            {
+                folder = shortId;
+                directory = Path.Combine(content.Plugins, folder);
+            }
+        }
         if (HostSettings.IsId(id) && File.Exists(Path.Combine(directory, "plugin.json")))
         {
             try
             {
-                var manifest = await ReadManifest(directory, id);
-                var entry = new Entry(manifest) { Enabled = enabled.Contains(id) };
+                var manifest = await ReadManifest(directory, folder);
+                if (manifest.Id != id) throw new ArgumentException($"插件目录 {folder} 的清单 ID 为 {manifest.Id}，与期望 ID {id} 不符。");
+                var entry = new Entry(manifest, folder) { Enabled = enabled.Contains(id) };
                 entries[id] = entry;
                 if (entry.Enabled) await Start(entry);
             }
             catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
             {
-                entries[id] = new(new(id, PackageSpec.ShortId(id), "", "", "", [])) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
+                entries[id] = new(new(id, PackageSpec.ShortId(id), "", "", "", []), folder) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
             }
         }
         Changed?.Invoke();

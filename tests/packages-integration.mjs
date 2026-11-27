@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { packPreset } from '../scripts/pack-preset.mjs';
+import { subscriber } from './ws-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 const hostPath = path.resolve(process.argv[2] ?? '.local/host-package/StreamUI.Core.exe');
@@ -48,7 +49,7 @@ async function createZipFromMap(zipPath, entries) {
   await execFileAsync('powershell.exe', ['-NoProfile', '-Command', script], { windowsHide: true });
 }
 
-async function buildProbePlugin(id, version, outDir) {
+async function buildProbePlugin(id, version, outDir, legacyId = '') {
   const dir = path.join(workDir, `${id}-${version}`);
   await mkdir(dir, { recursive: true });
   const uptimeSource = await readFile(new URL('./fixtures/uptime/UptimePlugin.cs', import.meta.url), 'utf8');
@@ -68,6 +69,7 @@ async function buildProbePlugin(id, version, outDir) {
   await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({
     sdkVersion: 1,
     id,
+    ...(legacyId ? { legacyId } : {}),
     author: 'when',
     name: `Probe ${id.split('.')[1]}`,
     version,
@@ -288,6 +290,44 @@ try {
   assert.equal(pluginA.version, '2.0.0');
   assert.equal(pluginA.state, 'running');
   assert.equal((await jsonReq('/api/plugins/when.probe-a/settings')).interval, 456);
+
+  // Verify dotted plugin id events and binary WebSocket stream.
+  const eventsWs = subscriber(outputBase.replace('http:', 'ws:') + '/ws/events');
+  const rawWs = subscriber(outputBase.replace('http:', 'ws:') + '/ws/plugins/when.probe-a/raw');
+  try {
+    const tick = await eventsWs.next(msg => msg.type === 'event' && msg.topic === 'plugin.when.probe-a.tick');
+    assert.ok(tick.data.uptimeMs > 0);
+    const frame = await rawWs.next(buf => buf instanceof ArrayBuffer);
+    assert.equal(frame.byteLength, 8);
+  } finally {
+    eventsWs.socket.close();
+    rawWs.socket.close();
+  }
+
+  // Verify legacyId migration when importing a namespaced plugin & preset over existing short-id settings.
+  await mkdir(path.join(dataDir, 'plugin-settings'), { recursive: true });
+  await mkdir(path.join(dataDir, 'preset-settings'), { recursive: true });
+  await mkdir(path.join(dataDir, 'scene-settings'), { recursive: true });
+  await writeFile(path.join(dataDir, 'plugin-settings', 'legacy-probe.json'), JSON.stringify({ interval: 777 }));
+  await writeFile(path.join(dataDir, 'preset-settings', 'legacy-demo.json'), JSON.stringify({ title: 'Legacy Title' }));
+  await writeFile(path.join(dataDir, 'scene-settings', 'legacy-demo__live.json'), JSON.stringify({ subtitle: 'Legacy Sub' }));
+
+  const legacyProbe = await buildProbePlugin('when.legacy-probe', '2.0.0', outV2, 'legacy-probe');
+  const legacyPresetDir = path.join(workDir, 'when.legacy-demo');
+  await mkdir(path.join(legacyPresetDir, 'ui'), { recursive: true });
+  await writeFile(path.join(legacyPresetDir, 'ui', 'index.html'), '<!doctype html><body>Legacy Mig</body>');
+  await writeFile(path.join(legacyPresetDir, 'defaults.json'), JSON.stringify({ title: 'Default' }));
+  await writeFile(path.join(legacyPresetDir, 'preset.json'), JSON.stringify({
+    formatVersion: 1, sdkVersion: 2, id: 'when.legacy-demo', legacyId: 'legacy-demo', author: 'when',
+    name: 'Legacy Demo', version: '2.0.0', defaultScene: 'live', defaults: 'defaults.json',
+    build: { kind: 'none' }, scenes: [{ id: 'live', name: 'Live', entry: 'ui/index.html' }],
+  }));
+  const legacyPresetPkg = await packPreset({ presetDir: legacyPresetDir, outDir: outV2 });
+  await uploadPkg('/api/packages/import', legacyProbe.file);
+  await uploadPkg('/api/packages/import', legacyPresetPkg.file, undefined, { activate: 'true' });
+  assert.equal((await jsonReq('/api/plugins/when.legacy-probe/settings')).interval, 777);
+  assert.equal((await jsonReq('/api/presets/when.legacy-demo/settings')).title, 'Legacy Title');
+  assert.equal((await jsonReq('/api/scenes/when.legacy-demo__live/settings')).subtitle, 'Legacy Sub');
 
   console.log('Stage 1.2 package inspect/import/url/upgrade tests passed.');
 } finally {

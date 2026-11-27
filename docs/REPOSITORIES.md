@@ -2,7 +2,7 @@
 
 官方和第三方扩展都以独立 Git 源码仓库分发。仓库必须包含可编辑源码、构建配置、依赖锁定文件和构建说明。构建产物留在本机。配置页的「从 Git 安装」拉取默认分支，按仓库类型运行构建命令。
 
-安装目录就是工作目录。预设位于 EXE 旁 `presets/<id>/`，插件位于 `plugins/<id>/`，也可分别通过 `--presets-dir`、`--plugins-dir` 指定。目录名须与清单 id 一致；自定义修改直接在该仓库中完成。构建产物留在工作目录，加入 `.gitignore`。
+安装目录就是工作目录。预设位于 EXE 旁 `presets/<id>/`，插件位于 `plugins/<id>/`，也可分别通过 `--presets-dir`、`--plugins-dir` 指定。Core 宿主与 `extensions:check` 均同时支持目录名为完整 `id`（`<author>.<name>`）或开发短名（`<name>`），自定义修改直接在该仓库中完成。从旧短 ID 升级到命名空间 ID 时，可在清单声明 `"legacyId"` 让 Core 启动或导入升级时自动迁移已有设置。构建产物留在工作目录，加入 `.gitignore`。
 
 ## 预设
 

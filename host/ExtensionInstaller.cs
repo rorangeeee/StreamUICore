@@ -86,12 +86,14 @@ internal sealed class ExtensionInstaller(SettingsStore store, SemaphoreSlim muta
         }
 
         var destination = Path.Combine(store.PresetsDirectory, manifest.Id);
-        var installed = Directory.Exists(destination);
+        var legacyDestination = !string.IsNullOrEmpty(manifest.LegacyId) ? Path.Combine(store.PresetsDirectory, manifest.LegacyId) : "";
+        var existingDirectory = Directory.Exists(destination) ? destination : (!string.IsNullOrEmpty(legacyDestination) && Directory.Exists(legacyDestination) ? legacyDestination : null);
+        var installed = existingDirectory is not null;
         if (installed)
         {
-            await RequireSameRepository(destination, repository, cancellation);
-            manifest = PresetCatalog.ReadManifest(destination, manifest.Id);
-            PresetCatalog.ValidateFiles(destination, manifest);
+            await RequireSameRepository(existingDirectory!, repository, cancellation);
+            manifest = PresetCatalog.ReadManifest(existingDirectory!, Path.GetFileName(existingDirectory!));
+            PresetCatalog.ValidateFiles(existingDirectory!, manifest);
         }
 
         var plugins = new Dictionary<string, PluginManifest>(StringComparer.Ordinal);
@@ -130,11 +132,13 @@ internal sealed class ExtensionInstaller(SettingsStore store, SemaphoreSlim muta
         List<Placement> placements, CancellationToken cancellation)
     {
         var destination = Path.Combine(store.PluginsDirectory, manifest.Id);
-        if (Directory.Exists(destination))
+        var legacyDestination = !string.IsNullOrEmpty(manifest.LegacyId) ? Path.Combine(store.PluginsDirectory, manifest.LegacyId) : "";
+        var existingDirectory = Directory.Exists(destination) ? destination : (!string.IsNullOrEmpty(legacyDestination) && Directory.Exists(legacyDestination) ? legacyDestination : null);
+        if (existingDirectory is not null)
         {
-            await RequireSameRepository(destination, repository, cancellation);
-            var installed = await PluginHost.ReadManifest(destination, manifest.Id, cancellation);
-            RequireAssembly(destination, installed);
+            await RequireSameRepository(existingDirectory, repository, cancellation);
+            var installed = await PluginHost.ReadManifest(existingDirectory, Path.GetFileName(existingDirectory), cancellation);
+            RequireAssembly(existingDirectory, installed);
             return installed;
         }
 

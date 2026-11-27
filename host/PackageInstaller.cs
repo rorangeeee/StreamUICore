@@ -49,7 +49,7 @@ internal sealed class PackageInstaller(SettingsStore store, PresetCatalog preset
     }
 
     public async Task<PackageImportResult> Import(string archivePath, string fileName, string[]? selectedEntries,
-        bool activate, Func<string?, Task> activatePreset, Action broadcast, CancellationToken cancellation)
+        bool activate, Func<string?, Task> activatePreset, Func<Task> migrateLegacy, Action broadcast, CancellationToken cancellation)
     {
         await operations.WaitAsync(cancellation);
         var temp = CreateTempDir("import");
@@ -70,6 +70,8 @@ internal sealed class PackageInstaller(SettingsStore store, PresetCatalog preset
                     else if (item.Parsed.Kind == PackageKind.Preset)
                         installed.Add(await InstallPreset(item));
                 }
+
+                await migrateLegacy();
 
                 if (activate)
                 {
@@ -96,7 +98,7 @@ internal sealed class PackageInstaller(SettingsStore store, PresetCatalog preset
     }
 
     public async Task<PackageImportResult> ImportFromUrl(string? url, string? expectedId, string? expectedSha256,
-        Action broadcast, CancellationToken cancellation)
+        Func<Task> migrateLegacy, Action broadcast, CancellationToken cancellation)
     {
         if (!PackageSpec.IsSafePackageUrl(url))
             throw new ArgumentException("插件下载地址无效，仅支持 https 地址。");
@@ -140,7 +142,7 @@ internal sealed class PackageInstaller(SettingsStore store, PresetCatalog preset
                     throw new ArgumentException($"下载文件校验和不匹配（期望 {expectedSha256[..12]}…，实际 {actualSha[..12]}…）。");
             }
 
-            return await Import(tempFile, fileName, null, false, _ => Task.CompletedTask, broadcast, cancellation);
+            return await Import(tempFile, fileName, null, false, _ => Task.CompletedTask, migrateLegacy, broadcast, cancellation);
         }
         finally
         {

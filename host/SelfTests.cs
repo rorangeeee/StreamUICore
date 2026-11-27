@@ -16,6 +16,7 @@ internal static class SelfTests
             var json = JsonSerializer.Serialize(HostSettings.Default, SettingsStore.Json);
             Check(!json.Contains("obs") && !json.Contains("laplace") && !json.Contains("away") && !json.Contains("titles"), "Core settings have no integration or preset-specific fields");
             VerifyPackageSpecAndManifests(report, Check).GetAwaiter().GetResult();
+            VerifyShortFolderAndLegacyMigration(report, Check).GetAwaiter().GetResult();
             Verify(report, Check).GetAwaiter().GetResult();
             VerifyTrayControls(report, Check).GetAwaiter().GetResult();
             File.WriteAllText(report, JsonSerializer.Serialize(new { passed = checks }, SettingsStore.Json)); return 0;
@@ -111,6 +112,87 @@ internal static class SelfTests
                 catch (ArgumentException) { packRejected = true; }
                 check(packRejected, "PackageSpec rejects invalid pack manifest or null id with ArgumentException");
             }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+    private static async Task VerifyShortFolderAndLegacyMigration(string report, Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetDirectoryName(report)!, "legacy-mig-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var presetsDir = Path.Combine(root, "presets");
+            var shortPreset = Path.Combine(presetsDir, "demo");
+            var wrongPreset = Path.Combine(presetsDir, "wrong");
+            Directory.CreateDirectory(Path.Combine(shortPreset, "ui"));
+            Directory.CreateDirectory(Path.Combine(wrongPreset, "ui"));
+            File.WriteAllText(Path.Combine(shortPreset, "ui", "index.html"), "<body>Short Dev Folder</body>");
+            File.WriteAllText(Path.Combine(shortPreset, "defaults.json"), """{"title":"Author Default"}""");
+            File.WriteAllText(Path.Combine(wrongPreset, "ui", "index.html"), "<body>Wrong</body>");
+            var manifest = new PresetManifest(1, 2, "when.demo", "Demo", "2.0.0", "", [new("main", "Main", "ui/index.html", Defaults: "defaults.json")],
+                "main", Defaults: "defaults.json", Author: "when", Build: new("none", ""), LegacyId: "demo");
+            File.WriteAllText(Path.Combine(shortPreset, "preset.json"), JsonSerializer.Serialize(manifest, SettingsStore.Json));
+            File.WriteAllText(Path.Combine(wrongPreset, "preset.json"), JsonSerializer.Serialize(manifest with { LegacyId = "" }, SettingsStore.Json));
+
+            var catalogItems = new PresetCatalog(presetsDir, root).Items;
+            check(catalogItems.Any(i => i.Id == "when.demo" && i.Available), "PresetCatalog loads namespaced preset from short dev folder");
+            check(catalogItems.Any(i => i.Id == "wrong" && !i.Available), "PresetCatalog rejects unrelated folder name");
+            Directory.Delete(wrongPreset, recursive: true);
+
+            var pluginsDir = Path.Combine(root, "plugins");
+            var shortPlugin = Path.Combine(pluginsDir, "probe");
+            Directory.CreateDirectory(shortPlugin);
+            File.WriteAllText(Path.Combine(shortPlugin, "settings.html"), "<body>Probe Settings</body>");
+            File.WriteAllText(Path.Combine(shortPlugin, "plugin.json"), JsonSerializer.Serialize(new PluginManifest(
+                "when.probe", "Probe", "2.0.0", "Probe.dll", "StreamUI.Probe.Plugin", ["probe"],
+                SettingsPage: "settings.html", Author: "when", SdkVersion: 1, LegacyId: "probe"), SettingsStore.Json));
+
+            Directory.CreateDirectory(Path.Combine(root, "plugin-settings"));
+            Directory.CreateDirectory(Path.Combine(root, "plugin-data", "probe"));
+            Directory.CreateDirectory(Path.Combine(root, "preset-settings"));
+            Directory.CreateDirectory(Path.Combine(root, "scene-settings"));
+            File.WriteAllText(Path.Combine(root, "plugin-settings", "probe.json"), """{"interval":250}""");
+            File.WriteAllText(Path.Combine(root, "plugin-data", "probe", "state.txt"), "kept");
+            File.WriteAllText(Path.Combine(root, "preset-settings", "demo.json"), """{"custom":"kept-preset"}""");
+            File.WriteAllText(Path.Combine(root, "scene-settings", "demo__main.json"), """{"title":"User Title"}""");
+
+            var store = new SettingsStore(root, presetsDir, pluginsDir);
+            await store.Save(new()
+            {
+                ActivePresetId = "demo",
+                SelectedSceneId = "demo__main",
+                Scenes = [new("demo__main", "Main", "presets/demo/ui/index.html")],
+                EnabledPlugins = ["probe"],
+            });
+
+            int Port() { var server = new TcpListener(IPAddress.Loopback, 0); server.Start(); var port = ((IPEndPoint)server.LocalEndpoint).Port; server.Stop(); return port; }
+            await using var runtime = new HostRuntime(store, WebAssets.Resolve(root, null), Port(), Port());
+            using var http = new HttpClient();
+            await runtime.Start();
+
+            using var state = JsonDocument.Parse(await http.GetStringAsync(runtime.ConfigUrl + "api/state"));
+            check(state.RootElement.GetProperty("preset").GetProperty("id").GetString() == "when.demo",
+                "migrates activePresetId from legacyId to namespaced id");
+            check(state.RootElement.GetProperty("scene").GetProperty("activeId").GetString() == "when.demo__main",
+                "migrates selectedSceneId from legacyId__scene to namespaced id");
+            check(await http.GetStringAsync(runtime.ObsUrl + "user/presets/when.demo/ui/index.html") == "<body>Short Dev Folder</body>",
+                "serves preset static files via namespaced URL even from short folder");
+            check(await http.GetStringAsync(runtime.ConfigUrl + "user/plugins/when.probe/settings.html") == "<body>Probe Settings</body>",
+                "serves plugin static files via namespaced URL even from short folder");
+
+            using var presetValues = JsonDocument.Parse(await http.GetStringAsync(runtime.ConfigUrl + "api/presets/when.demo/settings"));
+            check(presetValues.RootElement.GetProperty("custom").GetString() == "kept-preset", "migrates preset-settings by legacyId");
+            using var sceneValues = JsonDocument.Parse(await http.GetStringAsync(runtime.ConfigUrl + "api/scenes/when.demo__main/settings"));
+            check(sceneValues.RootElement.GetProperty("title").GetString() == "User Title", "migrates scene-settings by legacyId");
+            using var pluginValues = JsonDocument.Parse(await http.GetStringAsync(runtime.ConfigUrl + "api/plugins/when.probe/settings"));
+            check(pluginValues.RootElement.GetProperty("interval").GetInt32() == 250, "migrates plugin-settings by legacyId");
+            check(File.ReadAllText(Path.Combine(root, "plugin-data", "when.probe", "state.txt")) == "kept", "migrates plugin-data by legacyId");
+            check(File.Exists(Path.Combine(root, "core-settings.pre-namespace.json")) && File.Exists(Path.Combine(root, "preset-settings", "demo.json")),
+                "retains pre-namespace backups after migration");
+            check(new SettingsStore(root, presetsDir, pluginsDir).Current.EnabledPlugins.Contains("when.probe"),
+                "migrates EnabledPlugins from legacyId to namespaced id");
         }
         finally
         {
