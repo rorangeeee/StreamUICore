@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.FileProviders;
 
 namespace StreamUI;
@@ -61,6 +62,7 @@ public sealed class HostServer : IAsyncDisposable
         Directory.CreateDirectory(store.PresetsDirectory);
         presets = new(store.PresetsDirectory, store.DirectoryPath); plugins = new(content);
         var installer = new ExtensionInstaller(store, mutations);
+        var packageInstaller = new PackageInstaller(store, presets, plugins, mutations);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory, WebRootPath = webRoot });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => {
@@ -80,6 +82,12 @@ public sealed class HostServer : IAsyncDisposable
             var admin = path.StartsWith("/api/", StringComparison.Ordinal) && path != "/api/state" && !path.StartsWith("/api/actions/", StringComparison.Ordinal) && !publicRead;
             if (admin && context.Connection.LocalPort != configPort) { context.Response.StatusCode = 404; return; }
             if (mutation && context.Request.Headers["X-StreamUI-Request"] != "1") { context.Response.StatusCode = 403; return; }
+            if (context.Connection.LocalPort == configPort && context.Request.Method == "POST"
+                && path is "/api/packages/inspect" or "/api/packages/import"
+                && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+            {
+                bodyLimit.MaxRequestBodySize = PackageInstaller.MaxUploadBytes;
+            }
             context.Response.Headers["X-Content-Type-Options"] = "nosniff"; context.Response.Headers.CacheControl = "no-store";
             try { await next(context); }
             catch (KeyNotFoundException error) { if (!context.Response.HasStarted) { context.Response.StatusCode = 404; await context.Response.WriteAsJsonAsync(new { error = error.Message }); } }
@@ -142,18 +150,48 @@ public sealed class HostServer : IAsyncDisposable
         app.MapPost("/api/presets/activate", async (HttpRequest request) => {
             var change = await request.ReadFromJsonAsync<PresetRequest>() ?? throw new ArgumentException("请选择预设。");
             await mutations.WaitAsync();
-            try {
-                var previous = store.Current; var next = presets.Apply(previous, change.Id, plugins.Status); next.Validate();
-                try {
-                    await plugins.Reload(presets.EffectivePlugins(next));
-                    var failed = plugins.Status.FirstOrDefault(p => presets.Required(next.ActivePresetId).Contains(p.Id) && p.State != "running");
-                    if (failed is not null) throw new ArgumentException($"预设插件 {failed.Id} 启动失败：{failed.Error}");
-                    await store.Save(next); presetError = null; output.Reset(next.SelectedSceneId);
-                    foreach (var preview in previews.Values) preview.Reset(next.SelectedSceneId);
-                    Broadcast();
-                } catch { await plugins.Reload(presets.EffectivePlugins(previous)); throw; }
-                return Results.Json(State(output), SettingsStore.Json);
-            } finally { mutations.Release(); }
+            try { return Results.Json(await ActivatePresetInternal(change.Id), SettingsStore.Json); }
+            finally { mutations.Release(); }
+        });
+        app.MapPost("/api/packages/inspect", async (HttpRequest request) => {
+            if (!request.HasFormContentType) throw new ArgumentException("请以 multipart/form-data 上传安装包。");
+            var form = await request.ReadFormAsync(new FormOptions { MultipartBodyLengthLimit = PackageInstaller.MaxUploadBytes, ValueCountLimit = 64 });
+            var file = form.Files.GetFile("file") ?? throw new ArgumentException("请选择要检查的安装包文件。");
+            var temp = Path.Combine(Path.GetTempPath(), $"streamui-up-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await using (var target = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    await file.CopyToAsync(target, request.HttpContext.RequestAborted);
+                var result = await packageInstaller.Inspect(temp, file.FileName, request.HttpContext.RequestAborted);
+                return Results.Json(result, SettingsStore.Json);
+            }
+            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } }
+        });
+        app.MapPost("/api/packages/import", async (HttpRequest request) => {
+            if (!request.HasFormContentType) throw new ArgumentException("请以 multipart/form-data 上传安装包。");
+            var form = await request.ReadFormAsync(new FormOptions { MultipartBodyLengthLimit = PackageInstaller.MaxUploadBytes, ValueCountLimit = 64 });
+            var file = form.Files.GetFile("file") ?? throw new ArgumentException("请选择要导入的安装包文件。");
+            string[]? selected = null;
+            var rawSelected = form["selected"].ToString();
+            if (!string.IsNullOrWhiteSpace(rawSelected))
+                selected = JsonSerializer.Deserialize<string[]>(rawSelected, SettingsStore.Json);
+            var activate = string.Equals(form["activate"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
+            var temp = Path.Combine(Path.GetTempPath(), $"streamui-up-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await using (var target = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    await file.CopyToAsync(target, request.HttpContext.RequestAborted);
+                var result = await packageInstaller.Import(temp, file.FileName, selected, activate,
+                    id => ActivatePresetInternal(id, broadcast: false), Broadcast, request.HttpContext.RequestAborted);
+                return Results.Json(result, SettingsStore.Json);
+            }
+            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } }
+        });
+        app.MapPost("/api/packages/import-url", async (HttpRequest request) => {
+            var body = await request.ReadFromJsonAsync<PackageUrlRequest>() ?? throw new ArgumentException("请提供插件下载地址。");
+            var result = await packageInstaller.ImportFromUrl(body.Url, body.ExpectedId, body.ExpectedSha256,
+                Broadcast, request.HttpContext.RequestAborted);
+            return Results.Json(result, SettingsStore.Json);
         });
         app.MapGet("/api/presets/{id}/settings", (string id) => Results.Json(presets.ReadSettings(id), SettingsStore.Json));
         app.MapMethods("/api/presets/{id}/settings", ["PUT", "PATCH"], async (string id, HttpRequest request) => {
@@ -221,8 +259,32 @@ public sealed class HostServer : IAsyncDisposable
             Emit("preset.settingsChanged", new { id = presetId }); SettingsChanged?.Invoke();
         } finally { mutations.Release(); }
     }
+    private async Task<object> ActivatePresetInternal(string? id, bool broadcast = true)
+    {
+        var previous = store.Current;
+        var next = presets.Apply(previous, id, plugins.Status);
+        next.Validate();
+        try
+        {
+            await plugins.Reload(presets.EffectivePlugins(next));
+            var failed = plugins.Status.FirstOrDefault(p => presets.Required(next.ActivePresetId).Contains(p.Id) && p.State != "running");
+            if (failed is not null) throw new ArgumentException($"预设插件 {failed.Id} 启动失败：{failed.Error}");
+            await store.Save(next);
+            presetError = null;
+            output.Reset(next.SelectedSceneId);
+            foreach (var preview in previews.Values) preview.Reset(next.SelectedSceneId);
+            if (broadcast) Broadcast();
+        }
+        catch
+        {
+            await plugins.Reload(presets.EffectivePlugins(previous));
+            throw;
+        }
+        return State(output);
+    }
     public async Task Start()
     {
+        PackageInstaller.ApplyPendingUpgrades(store);
         await plugins.Reload(store.Current.EnabledPlugins);
         if (store.Current.ActivePresetId is { } presetId) {
             try {
@@ -241,6 +303,7 @@ public sealed class HostServer : IAsyncDisposable
     }
     private record SelectSceneRequest(string Id, bool Animate = true, string? Cue = null, long? StartedAt = null);
     private record PresetRequest(string? Id);
+    private record PackageUrlRequest(string? Url, string? ExpectedId = null, string? ExpectedSha256 = null);
     private record ExtensionInstallRequest(string? Repository);
     private record StartupRequest(bool Enabled);
 }

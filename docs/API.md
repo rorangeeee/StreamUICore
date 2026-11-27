@@ -76,6 +76,7 @@ client.binary(pluginId, topic, callback) 订阅插件定义的二进制帧，返
 配置端口额外提供：
 - GET、PUT、PATCH /api/settings，仅允许 enabledPlugins
 - GET /api/presets、POST /api/presets/reload、POST /api/presets/activate
+- POST /api/packages/inspect、POST /api/packages/import（multipart/form-data，上限 100 MB）、POST /api/packages/import-url
 - POST /api/previews、DELETE /api/previews/<id>
 - PUT、PATCH /api/scenes/<id>/settings、/api/presets/<id>/settings
 - GET、PUT、PATCH /api/plugins/<id>/settings

@@ -48,8 +48,13 @@ if (-not $NoBuild) {
     $buildScript = Join-Path $root 'build.ps1'
     if (Test-Path -LiteralPath $buildScript) {
         $resolvedSdk = if ($SdkPath) { [IO.Path]::GetFullPath($SdkPath) } else { Join-Path $coreRoot 'sdk\native' }
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $buildScript -SdkPath $resolvedSdk
-        if ($LASTEXITCODE -ne 0) { throw "Plugin build failed with exit code $LASTEXITCODE." }
+        Push-Location $root
+        try {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $buildScript -SdkPath $resolvedSdk 2>&1 | ForEach-Object { [Console]::Error.WriteLine([string]$_) }
+            if ($LASTEXITCODE -ne 0) { throw "Plugin build failed with exit code $LASTEXITCODE." }
+        } finally {
+            Pop-Location
+        }
     }
 }
 

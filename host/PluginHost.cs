@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -103,6 +104,22 @@ public sealed class PluginHost : IAsyncDisposable
         }
         return manifest;
     }
+    internal static void ValidateRuntimeFiles(string directory, PluginManifest manifest)
+    {
+        var root = Path.GetFullPath(directory);
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new ArgumentException("插件目录不能使用符号链接。");
+        void RequireFile(string relative)
+        {
+            ValidateRelativePath(relative);
+            var full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(full) || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("插件缺少必需文件或包含符号链接：" + relative);
+        }
+        RequireFile(manifest.Assembly);
+        if (manifest.SettingsPage.Length > 0) RequireFile(manifest.SettingsPage);
+        if (manifest.Files is not null) foreach (var file in manifest.Files) RequireFile(file);
+    }
     internal async Task Discover(string[] enabled)
     {
         foreach (var directory in Directory.EnumerateDirectories(content.Plugins))
@@ -156,7 +173,23 @@ public sealed class PluginHost : IAsyncDisposable
             entry.State = "error"; entry.Error = error.GetBaseException().Message;
         }
     }
-    private static async Task Stop(Entry entry)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference? DetachLoader(Entry entry)
+    {
+        var loader = entry.Loader;
+        entry.Instance = null;
+        entry.Lifetime?.Dispose();
+        entry.Lifetime = null;
+        entry.Binary.Clear();
+        entry.Topics.Clear();
+        entry.Loader = null;
+        entry.State = "disabled";
+        if (loader is null) return null;
+        var reference = new WeakReference(loader, trackResurrection: true);
+        loader.Unload();
+        return reference;
+    }
+    private static async Task<WeakReference?> Stop(Entry entry)
     {
         if (entry.Lifetime is { } lifetime) await lifetime.CancelAsync();
         if (entry.Instance is { } instance)
@@ -164,9 +197,45 @@ public sealed class PluginHost : IAsyncDisposable
             try { await instance.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (Exception error) { entry.Error = error.GetBaseException().Message; }
         }
-        entry.Instance = null; entry.Lifetime?.Dispose(); entry.Lifetime = null;
-        entry.Binary.Clear(); entry.Topics.Clear(); entry.Loader?.Unload(); entry.Loader = null;
-        entry.State = "disabled";
+        return DetachLoader(entry);
+    }
+    internal async Task<bool> UnloadForUpgrade(string id)
+    {
+        if (!entries.TryRemove(id, out var entry)) return false;
+        var wasEnabled = entry.Enabled;
+        var reference = await Stop(entry);
+        if (reference is not null)
+        {
+            for (var attempt = 0; attempt < 8 && reference.IsAlive; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                if (reference.IsAlive) await Task.Delay(40);
+            }
+        }
+        Changed?.Invoke();
+        return wasEnabled;
+    }
+    internal async Task RefreshPlugin(string id, string[] enabled)
+    {
+        if (entries.TryRemove(id, out var previous)) await Stop(previous);
+        var directory = Path.Combine(content.Plugins, id);
+        if (HostSettings.IsId(id) && File.Exists(Path.Combine(directory, "plugin.json")))
+        {
+            try
+            {
+                var manifest = await ReadManifest(directory, id);
+                var entry = new Entry(manifest) { Enabled = enabled.Contains(id) };
+                entries[id] = entry;
+                if (entry.Enabled) await Start(entry);
+            }
+            catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                entries[id] = new(new(id, PackageSpec.ShortId(id), "", "", "", [])) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
+            }
+        }
+        Changed?.Invoke();
     }
     public async Task Restart(string id)
     {
