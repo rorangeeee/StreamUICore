@@ -13,11 +13,21 @@ npm run host:package
 
 生成 StreamUI Core.exe 和独立原生 SDK（sdk/native，major 1）。配置页 http://127.0.0.1:5281/，输出 http://127.0.0.1:5280/。浏览器 SDK 为 2。EXE 不含预设或插件。
 
-## 从 Git 安装
+## 免编译导入扩展包（普通用户推荐）
 
-安装扩展需要 Git for Windows、Node.js（含 npm）和 .NET 10 SDK。安装这些工具后重启 Core，让它读取更新后的 PATH。Core 安装包提供插件编译用的原生 SDK。
+普通用户无需安装 Git、Node.js 或 .NET SDK。`StreamUICore` 发行包本身不包含任何预设或插件；可在配置页点击「导入包」或直接把标准包拖入页面安装（支持一次多选）：
 
-在配置页点击「从 Git 安装」，粘贴预设或插件的仓库地址，再点「安装」。Core 会拉取仓库的默认分支并运行构建脚本。安装预设时，Core 会读取仓库根目录的 `plugins.txt`，一并安装每行地址指向的插件。安装同一来源的预设或插件时会复用本机已有的构建产物。
+- `<author>.<name>.suipack`：组合包容器（如可选的 `when.starter.suipack`，内含 `obs-scenes`、`desktop-input`、`system-media` 三款常用通用插件，安装时可按需勾选）。
+- `<author>.<name>.suiplugin`：预编译原生插件包（如随特定预设按需提供的 `when.laplace.suiplugin`、`when.desktop-audio.suiplugin`）。
+- `<author>.<name>.suipreset`：纯静态预设包（如 `when.latenite.suipreset`）；若预设缺少依赖插件，可在弹窗中直接补拖 `.suiplugin`/`.suipack`，或确认后从清单声明的 `packageUrl` 拉取。
+
+同名包再次拖入即可无损升级，`preset-settings`、`scene-settings` 与 `plugin-settings` 中的个人配置全部保留。
+
+## 从 Git 安装（开发者与源码定制）
+
+安装扩展源码需要 Git for Windows、Node.js（含 npm）和 .NET 10 SDK。安装这些工具后重启 Core，让它读取更新后的 PATH。Core 安装包提供插件编译用的原生 SDK。
+
+在配置页点击「从 Git 安装」，粘贴预设或插件的仓库地址，再点「安装」。Core 会拉取仓库的默认分支并运行构建脚本（`build.kind = "none"` 的纯静态预设会跳过前端构建）。安装预设时，Core 会读取仓库根目录的 `plugins.txt`，一并安装每行地址指向的插件。安装同一来源的预设或插件时会复用本机已有的构建产物。
 
 在预览区选择已安装的预设，点击「启用预设」。清单里标记为必需的插件随预设启动。单独安装的插件可在「设置 → 插件设置」里启用和配置。
 

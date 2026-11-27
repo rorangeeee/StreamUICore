@@ -16,6 +16,7 @@
     "pack:preset": "node scripts/pack-preset.mjs",
     "pack:plugin": "powershell.exe -NoProfile -File scripts/pack-plugin.ps1",
     "pack:bundle": "powershell.exe -NoProfile -File scripts/pack-bundle.ps1",
+    "pack:starter": "powershell.exe -NoProfile -File scripts/package-starter.ps1",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
   },
   "devDependencies": {
