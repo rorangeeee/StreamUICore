@@ -15,10 +15,96 @@ internal static class SelfTests
             HostSettings.Default.Validate();
             var json = JsonSerializer.Serialize(HostSettings.Default, SettingsStore.Json);
             Check(!json.Contains("obs") && !json.Contains("laplace") && !json.Contains("away") && !json.Contains("titles"), "Core settings have no integration or preset-specific fields");
+            VerifyPackageSpecAndManifests(report, Check).GetAwaiter().GetResult();
             Verify(report, Check).GetAwaiter().GetResult();
             VerifyTrayControls(report, Check).GetAwaiter().GetResult();
             File.WriteAllText(report, JsonSerializer.Serialize(new { passed = checks }, SettingsStore.Json)); return 0;
         } catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
+    }
+    private static async Task VerifyPackageSpecAndManifests(string report, Action<bool, string> check)
+    {
+        check(HostSettings.IsId("when.latenite") && HostSettings.IsId("when.latenite__ultrawide") && HostSettings.IsId("demo"),
+            "HostSettings.IsId accepts both namespaced and legacy ids");
+        check(!HostSettings.IsId("..") && !HostSettings.IsId(".") && !HostSettings.IsId("a..b") && !HostSettings.IsId("When.Latenite") && !HostSettings.IsId("when.foo.bar"),
+            "HostSettings.IsId rejects traversal, uppercase and multi-dot ids");
+        check(PackageSpec.TryParsePackageFileName("when.latenite.suipreset", out var presetPkg) && presetPkg is { Author: "when", Name: "latenite", Kind: PackageKind.Preset },
+            "validates .suipreset author.name naming");
+        check(PackageSpec.TryParsePackageFileName("when.obs-scenes.suiplugin", out var pluginPkg) && pluginPkg is { Author: "when", Name: "obs-scenes", Kind: PackageKind.Plugin },
+            "validates .suiplugin author.name naming");
+        check(PackageSpec.TryParsePackageFileName("when.starter.suipack", out var packPkg) && packPkg is { Author: "when", Name: "starter", Kind: PackageKind.Pack },
+            "validates .suipack author.name naming");
+        check(!PackageSpec.TryParsePackageFileName("latenite.suipreset", out _) && !PackageSpec.TryParsePackageFileName("when.latenite.v1.suipreset", out _) && !PackageSpec.TryParsePackageFileName("../when.latenite.suipreset", out _),
+            "rejects non-conforming package file names");
+        check(PackageSpec.ShortId("when.obs-scenes") == "obs-scenes" && PackageSpec.ShortId("uptime") == "uptime",
+            "ShortId strips author prefix for UI display");
+
+        var root = Path.Combine(Path.GetDirectoryName(report)!, "spec-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var catalogDir = Path.Combine(root, "presets");
+            var presetDir = Path.Combine(catalogDir, "when.static-demo");
+            Directory.CreateDirectory(presetDir);
+            File.WriteAllText(Path.Combine(presetDir, "index.html"), "<body>Static</body>");
+            File.WriteAllText(Path.Combine(presetDir, "preview.png"), "png");
+            var sha = new string('a', 64);
+            var validPreset = new PresetManifest(1, 2, "when.static-demo", "Static Demo", "1.0.0", "No build",
+                [new("main", "Main", "index.html")], "main",
+                Plugins: [new("when.obs-scenes", "1.0.1", true, "https://example.com/when.obs-scenes.suiplugin", sha)],
+                Author: "when", License: "MIT", Preview: "preview.png", Fonts: ["Hexin Pixel"], Build: new("none", ""));
+            var presetJson = Path.Combine(presetDir, "preset.json");
+            File.WriteAllText(presetJson, JsonSerializer.Serialize(validPreset, SettingsStore.Json));
+            var discovered = new PresetCatalog(catalogDir, root).Items.Single();
+            check(discovered.Available && discovered.Author == "when" && discovered.Preview == "presets/when.static-demo/preview.png" && discovered.Fonts is ["Hexin Pixel"],
+                "PresetCatalog loads namespaced static preset with extended metadata");
+
+            foreach (var invalid in new[]
+            {
+                validPreset with { Author = "other" },
+                validPreset with { Preview = "missing.png" },
+                validPreset with { Preview = "index.html" },
+                validPreset with { Build = new("webpack", "") },
+                validPreset with { Plugins = [new("when.obs-scenes", "1.0.1", true, "file:///C:/evil.suiplugin", sha)] },
+                validPreset with { Plugins = [new("when.obs-scenes", "1.0.1", true, "https://example.com/a.suiplugin", "bad")] },
+            })
+            {
+                File.WriteAllText(presetJson, JsonSerializer.Serialize(invalid, SettingsStore.Json));
+                check(!new PresetCatalog(catalogDir, root).Items.Single().Available, "PresetCatalog rejects invalid extended preset manifest");
+            }
+
+            var pluginDir = Path.Combine(root, "plugins", "when.system-media");
+            Directory.CreateDirectory(pluginDir);
+            var pluginJson = Path.Combine(pluginDir, "plugin.json");
+            File.WriteAllText(pluginJson, JsonSerializer.Serialize(new PluginManifest(
+                "when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "StreamUI.SystemMedia.Plugin",
+                ["media.now-playing"], Author: "when", License: "MIT", SdkVersion: 1, Files: ["MediaSession.ps1"]), SettingsStore.Json));
+            var pluginManifest = await PluginHost.ReadManifest(pluginDir, "when.system-media");
+            check(pluginManifest.Author == "when" && pluginManifest.Files is ["MediaSession.ps1"], "PluginHost accepts namespaced plugin manifest with extra files");
+
+            foreach (var badPlugin in new[]
+            {
+                new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], SdkVersion: 2),
+                new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], Author: "other"),
+                new PluginManifest("when.system-media", "System Media", "1.0.2", "SystemMedia.dll", "T", ["c"], Files: ["../escape.ps1"]),
+            })
+            {
+                File.WriteAllText(pluginJson, JsonSerializer.Serialize(badPlugin, SettingsStore.Json));
+                var failed = false;
+                try { await PluginHost.ReadManifest(pluginDir, "when.system-media"); } catch (ArgumentException) { failed = true; }
+                check(failed, "PluginHost rejects invalid sdkVersion, mismatched author, or escaping files");
+            }
+
+            var pack = new PackManifest(1, "when.starter", "when", "Starter", "1.0.0", "Bundle", "MIT",
+                [new("plugin", "when.obs-scenes.suiplugin", "when.obs-scenes", "OBS Scenes", "1.0.1", sha)]);
+            check(PackageSpec.ValidatePackManifest(pack, packPkg).Id == "when.starter", "PackageSpec validates pack.json manifest");
+            var packRejected = false;
+            try { PackageSpec.ValidatePackManifest(pack with { Entries = [new("plugin", "other.obs-scenes.suiplugin", "when.obs-scenes", "OBS", "1.0.1", sha)] }, packPkg); }
+            catch (ArgumentException) { packRejected = true; }
+            check(packRejected, "PackageSpec rejects pack entry filename/id mismatch");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
     private static async Task VerifyTrayControls(string report, Action<bool, string> check)
     {

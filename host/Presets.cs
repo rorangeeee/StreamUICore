@@ -6,15 +6,18 @@ namespace StreamUI;
 
 public record PresetScene(string Id, string Name, string Entry, int Width = 1920, int Height = 1080,
     string Transition = "", string SettingsPage = "", string View = "", string RuntimeGroup = "", string Defaults = "", string Role = "scene");
-public record PresetDependency(string Id, string MinimumVersion = "1.0.0", bool Required = true);
+public record PresetDependency(string Id, string MinimumVersion = "1.0.0", bool Required = true, string PackageUrl = "", string Sha256 = "");
+public record PresetBuild(string Kind = "vite", string Output = "");
 public record PresetTrayControl(string Label, string Setting);
 public record PresetTrayControlState(string PresetId, string Label, string Setting, bool? Value);
 public record PresetManifest(int FormatVersion, int SdkVersion, string Id, string Name, string Version,
     string Description, PresetScene[] Scenes, string DefaultScene,
     string SettingsPage = "", string Defaults = "", PresetDependency[]? Plugins = null, string SidebarPage = "",
-    PresetTrayControl[]? TrayControls = null);
+    PresetTrayControl[]? TrayControls = null, string Author = "", string License = "", string Preview = "",
+    string[]? Fonts = null, PresetBuild? Build = null);
 public record PresetInfo(string Id, string Name, string Version, string Description, int SceneCount,
-    PresetDependency[] Plugins, bool Available, string? Error);
+    PresetDependency[] Plugins, bool Available, string? Error, string Author = "", string License = "",
+    string Preview = "", string[]? Fonts = null);
 
 public sealed class PresetCatalog
 {
@@ -24,7 +27,8 @@ public sealed class PresetCatalog
     public string Root { get; }
     public PresetInfo[] Items => items;
     public PresetCatalog(string root, string dataDirectory) { Root = Path.GetFullPath(root); data = dataDirectory; Reload(); }
-    private static bool Slug(string? id) => id is not null && Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9-]{0,29}\z");
+    private static bool Slug(string? id) => HostSettings.IsSlug(id);
+    private static bool PresetId(string? id) => Slug(id) || HostSettings.IsPackageId(id);
     public static string SceneId(string preset, string scene) => preset + "__" + scene;
     private static string Relative(string path)
     {
@@ -55,12 +59,25 @@ public sealed class PresetCatalog
         var manifest = JsonSerializer.Deserialize<PresetManifest>(File.ReadAllText(Path.Combine(directory, "preset.json")), SettingsStore.Json)
             ?? throw new ArgumentException("预设清单为空。");
         if (manifest.FormatVersion != 1 || manifest.SdkVersion != 2) throw new ArgumentException("预设格式或浏览器 SDK 版本不兼容。");
-        if (!Slug(manifest.Id) || (expectedId is not null && manifest.Id != expectedId)
+        if (!PresetId(manifest.Id) || (expectedId is not null && manifest.Id != expectedId)
             || string.IsNullOrWhiteSpace(manifest.Name) || !Version.TryParse(manifest.Version, out _)
-            || manifest.Scenes is null || manifest.Scenes.Length is < 1 or > 100 || manifest.SettingsPage is null || manifest.Defaults is null)
+            || manifest.Scenes is null || manifest.Scenes.Length is < 1 or > 100 || manifest.SettingsPage is null || manifest.Defaults is null
+            || manifest.Author is null || manifest.License is null || manifest.Preview is null || manifest.License.Length > 100)
             throw new ArgumentException("预设清单无效。");
+        PackageSpec.ValidateAuthorAndId(manifest.Id, manifest.Author);
+        if (manifest.Fonts is not null && (manifest.Fonts.Length > 32 || manifest.Fonts.Any(font => string.IsNullOrWhiteSpace(font) || font.Length > 120)))
+            throw new ArgumentException("预设字体声明无效。");
+        if (manifest.Build is not null)
+        {
+            if (manifest.Build.Kind is not ("vite" or "none") || manifest.Build.Output is null)
+                throw new ArgumentException("预设构建配置无效。");
+            if (manifest.Build.Output != "") Relative(manifest.Build.Output);
+        }
         var dependencies = manifest.Plugins ?? [];
-        if (dependencies.Any(p => p is null || !HostSettings.IsId(p.Id) || !Version.TryParse(p.MinimumVersion, out _))
+        if (dependencies.Any(p => p is null || !HostSettings.IsId(p.Id) || !Version.TryParse(p.MinimumVersion, out _)
+            || p.PackageUrl is null || p.Sha256 is null
+            || (p.PackageUrl.Length > 0 && !PackageSpec.IsSafePackageUrl(p.PackageUrl))
+            || (p.Sha256.Length > 0 && !PackageSpec.IsSha256(p.Sha256)))
             || dependencies.Select(p => p.Id).Distinct().Count() != dependencies.Length) throw new ArgumentException("预设插件依赖无效。");
         return manifest;
     }
@@ -80,6 +97,13 @@ public sealed class PresetCatalog
         }
         FileEntry(directory, manifest.SettingsPage, ".html", true); FileEntry(directory, manifest.Defaults, ".json", true);
         FileEntry(directory, manifest.SidebarPage, ".html", true);
+        if (manifest.Preview != "")
+        {
+            Relative(manifest.Preview);
+            if (!(manifest.Preview.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || manifest.Preview.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+                || !File.Exists(Path.Combine(directory, manifest.Preview)))
+                throw new ArgumentException("预设封面文件不存在或格式不支持：" + manifest.Preview);
+        }
         var defaults = manifest.Defaults == "" ? new JsonObject() : Object(File.ReadAllText(Path.Combine(directory, manifest.Defaults)));
         var controls = manifest.TrayControls ?? [];
         if (controls.Length > 16 || controls.Any(control => control is null || string.IsNullOrWhiteSpace(control.Label)
@@ -102,10 +126,12 @@ public sealed class PresetCatalog
                 var manifest = ReadManifest(directory, id);
                 ValidateFiles(directory, manifest);
                 manifests[id] = manifest;
-                found.Add(new(id, manifest.Name, manifest.Version, manifest.Description ?? "", manifest.Scenes.Length, manifest.Plugins ?? [], true, null));
+                var preview = manifest.Preview == "" ? "" : $"presets/{id}/{manifest.Preview}";
+                found.Add(new(id, manifest.Name, manifest.Version, manifest.Description ?? "", manifest.Scenes.Length,
+                    manifest.Plugins ?? [], true, null, manifest.Author, manifest.License, preview, manifest.Fonts ?? []));
             }
             catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
-            { found.Add(new(id, id, "", "", 0, [], false, error.Message)); }
+            { found.Add(new(id, PackageSpec.ShortId(id), "", "", 0, [], false, error.Message, "", "", "", [])); }
         }
         items = found.ToArray();
     }
@@ -114,6 +140,9 @@ public sealed class PresetCatalog
     {
         if (id is null || !manifests.TryGetValue(id, out var manifest)) return null;
         return new { manifest.Id, manifest.Name, manifest.Version, manifest.Description,
+            manifest.Author, manifest.License,
+            preview = manifest.Preview == "" ? "" : $"presets/{id}/{manifest.Preview}",
+            fonts = manifest.Fonts ?? [],
             settingsPage = manifest.SettingsPage == "" ? "" : $"presets/{id}/{manifest.SettingsPage}",
             sidebarPage = manifest.SidebarPage == "" ? "" : $"presets/{id}/{manifest.SidebarPage}",
             requiredPlugins = Required(id) };

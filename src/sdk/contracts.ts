@@ -8,17 +8,27 @@ export interface PluginInfo {
   id: string; name: string; version: string; capabilities: string[];
   settingsPage: string; enabled: boolean; state: string; error: string | null;
   topics: Record<string, unknown>;
+  author?: string; license?: string;
+}
+export interface PresetPluginDependency {
+  id: string; minimumVersion: string; required: boolean;
+  packageUrl?: string; sha256?: string;
 }
 export interface ScenePlayback { id: string; startedAt: number; animate: boolean }
 export interface SceneState { activeId: string | null; previousId: string | null; revision: number; playback: ScenePlayback | null }
 export interface PublicState {
   apiVersion: 2; scenes: SceneSlot[]; scene: SceneState; preview: boolean;
-  preset: { id: string; name: string; version: string; description: string; settingsPage: string; sidebarPage: string; requiredPlugins: string[] } | null;
+  preset: {
+    id: string; name: string; version: string; description: string;
+    settingsPage: string; sidebarPage: string; requiredPlugins: string[];
+    author?: string; license?: string; preview?: string; fonts?: string[];
+  } | null;
   presetError: string | null; plugins: PluginInfo[]; outputUrl: string; configUrl: string; startup: boolean;
 }
 export interface PresetInfo {
   id: string; name: string; version: string; description: string; sceneCount: number;
-  plugins: { id: string; minimumVersion: string; required: boolean }[]; available: boolean; error: string | null;
+  plugins: PresetPluginDependency[]; available: boolean; error: string | null;
+  author?: string; license?: string; preview?: string; fonts?: string[];
 }
 export interface CoreSettings { enabledPlugins: string[] }
 export interface SceneSelection { animate?: boolean; cue?: string; startedAt?: number }

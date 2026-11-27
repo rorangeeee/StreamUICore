@@ -1,22 +1,68 @@
 # 外置预设格式 v1 / 浏览器 SDK 2
 
-预设以独立源码仓库分发。用户可在 Core 配置页使用「从 Git 安装」，构建结果保存在 presets/<id>/。仓库根目录必须包含 plugins.txt，每行填写一个插件的 Git 仓库地址。没有插件依赖时提交空文件。
+预设既可以通过源码仓库（在 Core 配置页使用「从 Git 安装」），也可以打成标准发行包（`.suipreset` / `.suipack`）分发。从 Git 安装时构建结果保存在 `presets/<id>/`；仓库根目录必须包含 `plugins.txt`，每行填写一个插件的 Git 仓库地址，没有插件依赖时提交空文件。
 
 ~~~json
 {
-  "formatVersion":1,"sdkVersion":2,
-  "id":"my-preset","name":"我的直播间","version":"1.0.0",
-  "defaultScene":"live","defaults":"defaults.json","sidebarPage":"sidebar.html",
-  "scenes":[
+  "formatVersion": 1,
+  "sdkVersion": 2,
+  "id": "when.latenite",
+  "author": "when",
+  "name": "我的直播间",
+  "version": "1.0.0",
+  "license": "MIT",
+  "preview": "preview.png",
+  "fonts": ["Hexin Pixel"],
+  "defaultScene": "live",
+  "defaults": "defaults.json",
+  "sidebarPage": "sidebar.html",
+  "scenes": [
     {"id":"live","name":"直播","entry":"ui/index.html","settingsPage":"settings/live.html","defaults":"defaults/live.json","width":1920,"height":1080,"view":"live","runtimeGroup":"overlay"},
     {"id":"pause","name":"覆盖层配置","role":"overlay","entry":"ui/index.html","settingsPage":"settings/pause.html","defaults":"defaults/pause.json","width":1920,"height":1080,"view":"pause","runtimeGroup":"overlay"}
   ],
-  "plugins":[],
-  "build":{"kind":"vite","output":"ui"}
+  "plugins": [
+    {"id":"when.obs-scenes","minimumVersion":"1.0.1","required":true,"packageUrl":"https://example.com/when.obs-scenes.suiplugin","sha256":"..."}
+  ],
+  "build": {"kind":"vite","output":"ui"}
 }
 ~~~
 
-目录名与清单 id 相同，预设和局部场景 ID 使用 1–30 位小写字母、数字和横线。全局场景 ID 为 <preset-id>__<scene-id>。所有资源是仓库内的相对路径，不允许绝对路径、URL、.. 或符号链接。settingsPage、defaults、sidebarPage 可省略；构建后的入口和声明的文件必须存在。
+目录名与清单 `id` 相同。新规范及公开发行包统一使用 `<author>.<name>` 命名空间（`author` 与 `name` 均使用 1–30 位小写字母、数字和短横线），同时向后兼容旧版无命名空间的短 ID（`demo` 等）；UI 侧优先展示 `name`，显示技术 ID 时可剥离 `author.` 前缀。局部场景 ID 与 `runtimeGroup` 仍使用 1–30 位小写字母、数字和横线，全局场景 ID 为 `<preset-id>__<scene-id>`。所有资源必须是仓库内的相对路径，不允许绝对路径、URL、`..` 或符号链接。`settingsPage`、`defaults`、`sidebarPage`、`preview`、`fonts`、`license` 可省略；声明的文件必须存在。
+
+- `preview`：可选封面图相对路径，支持 `.png` 或 `.webp`。
+- `fonts`：可选字体名称数组（最多 32 项），供配置页与诊断提示检查本机字体是否可用。
+- `build.kind`：支持 `"vite"`（从源码构建输出至 `build.output`，如 `"ui"`）或 `"none"`（纯静态免构建预设，直接分发 `entry` 等静态资源）。
+
+## 三层发行包规范
+
+公开发布的扩展包统一遵循 `<author>.<name>.<后缀>` 强制命名规则（`<author>` 与 `<name>` 均为小写字母、数字与短横线，版本号留在清单 `version` 字段，方便同名覆盖升级）：
+
+1. **预设包 `<author>.<name>.suipreset`**：纯静态 Web 资源（`preset.json`、`ui/` 或静态 `entry`、`defaults*`、`settings/`、`preview`、可选 `source/`），**严禁包含任何原生可执行或脚本文件**（`.dll`、`.exe`、`.ps1`、`.psm1`、`.psd1`、`.bat`、`.cmd`、`.vbs`、`.vbe`、`.com`、`.msi`、`.msp`、`.scr`、`.pif`、`.reg`、`.hta`、`.wsf`、`.wsh`、`.sys`、`.ocx`、`.cpl`、`.node`、`.so`、`.dylib`）。
+2. **单插件包 `<author>.<name>.suiplugin`**：预编译原生插件（`plugin.json`、入口 `.dll` / `.deps.json`、可选 `settings.html` 及 `files` 中声明的运行时附件如 `.ps1`）。
+3. **组合包容器 `<author>.<name>.suipack`**：容器型 ZIP，根目录包含 `pack.json`（描述包名、作者、版本与条目清单）以及若干标准 `<author>.<name>.suiplugin` / `<author>.<name>.suipreset` 子包文件：
+
+~~~json
+{
+  "formatVersion": 1,
+  "id": "when.starter",
+  "author": "when",
+  "name": "StreamUI Starter 插件包",
+  "version": "1.0.0",
+  "description": "常用通用能力插件组合",
+  "license": "MIT",
+  "entries": [
+    {
+      "kind": "plugin",
+      "file": "when.obs-scenes.suiplugin",
+      "id": "when.obs-scenes",
+      "name": "OBS 场景联动",
+      "version": "1.0.1",
+      "sha256": "...",
+      "selectedByDefault": true
+    }
+  ]
+}
+~~~
 
 ## 场景参数与快捷控制
 
@@ -42,13 +88,19 @@ label 是菜单文字，setting 是共享预设参数的点分路径；该路径
 
 ## 能力组件
 
-plugins 声明启用时检查的插件 ID、最低版本和必需状态，例如
+plugins 声明启用时检查的插件 ID、最低版本、必需状态，以及可选的预编译 `.suiplugin` 下载地址与校验和，例如
 
 ~~~json
-{"id":"obs-scenes","minimumVersion":"1.0.0","required":true}
+{
+  "id": "when.obs-scenes",
+  "minimumVersion": "1.0.1",
+  "required": true,
+  "packageUrl": "https://example.com/when.obs-scenes.suiplugin",
+  "sha256": "..."
+}
 ~~~
 
-在 plugins.txt 中列出必需插件的 Git 仓库地址。Core 安装时读取这个文件，启用预设时检查版本并启动必需插件。OBS 插件提供连接和事件。LATENITE 在各场景参数中声明 obsSceneName，其组件监听 plugin.obs-scenes.scene-changed；只有非空且匹配的场景才切换并播放动效。未匹配的事件不改变输出，也不播放动效。预览组件不执行实际 OBS 联动。
+`packageUrl` 必须为 `https://` 地址（本地调试允许 `http://127.0.0.1` / `http://localhost`）。在 `plugins.txt` 中列出必需插件的 Git 仓库地址；Core 从 Git 安装时读取该文件，启用预设时检查版本并启动必需插件。OBS 插件提供连接和事件。LATENITE 在各场景参数中声明 `obsSceneName`，其组件监听 `plugin.obs-scenes.scene-changed`（以及带命名空间时的对应插件 ID）；只有非空且匹配的场景才切换并播放动效。未匹配的事件不改变输出，也不播放动效。预览组件不执行实际 OBS 联动。
 
 其他组件按需订阅 laplace、desktop-audio、system-media 数据。连接参数保存在插件 scope，视觉与业务逻辑不进入 Core。
 

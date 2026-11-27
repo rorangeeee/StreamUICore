@@ -1,6 +1,11 @@
 import type { PublicState, SceneSelection } from './contracts.ts';
 let enteredSceneId: string | null = null;
 let enteredPresetId: string | null = null;
+export function shortExtensionId(id: string): string {
+  const dot = id.indexOf('.');
+  return dot >= 0 ? id.slice(dot + 1) : id;
+}
+
 export function getSceneContext() {
   const params = new URLSearchParams(location.search);
   const previewId = params.get('streamuiPreview');

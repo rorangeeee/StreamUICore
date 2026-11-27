@@ -22,15 +22,17 @@ latenite/
   ui/                   # 本地构建输出，Git 忽略
 ```
 
-`preset.json` 声明 `"build": {"kind":"vite","output":"ui"}`。场景 entry 指向构建后的 `ui/` 文件。安装地址写在 `plugins.txt` 中，每行一个 Git 仓库地址。列全必需插件的仓库地址，也可以列入希望一起安装的可选插件。没有依赖时提交空文件。Core 会忽略空行。插件 ID、最低版本和是否必需由 `preset.json` 的 `plugins` 声明。
+`preset.json` 声明 `"build": {"kind":"vite","output":"ui"}`（需要 Vite 构建），或对于纯静态免构建预设声明 `"build": {"kind":"none"}`（直接打包并运行 `entry` 指向的静态 HTML/JS/CSS）。发行清单建议显式声明 `"author"` 并使用 `"<author>.<name>"` 完整 `id`（旧短 ID 仍向后兼容）；可选补充 `"license"`、`"preview"`（`.png`/`.webp` 封面）和 `"fonts"` 列表。
 
-构建命令：`npm ci`、`npm run build`。仅修改 `settings.html`、默认参数或清单时不必编译前端；修改 source 后必须重新构建并刷新预览/OBS，清单结构变更后刷新列表并重新应用预设。
+安装地址写在 `plugins.txt` 中，每行一个 Git 仓库地址。列全必需插件的仓库地址，也可以列入希望一起安装的可选插件。没有依赖时提交空文件。Core 会忽略空行。插件 ID、最低版本、是否必需及可选的预编译 `packageUrl` / `sha256` 由 `preset.json` 的 `plugins` 声明。
+
+构建命令（`build.kind = "vite"`）：`npm ci`、`npm run build`；免构建预设（`build.kind = "none"`）无需前端构建步骤。仅修改 `settings.html`、默认参数或清单时不必编译前端；修改 source 后必须重新构建并刷新预览/OBS，清单结构变更后刷新列表并重新应用预设。
 
 ## 原生插件
 
 ```text
-desktop-audio/
-  plugin.json           # sdkVersion、版本、入口程序集、类型和能力
+when.desktop-audio/
+  plugin.json           # sdkVersion=1、author、完整 id、版本、入口程序集、类型、能力和 files
   DesktopAudio.csproj   # 仅引用独立 Contracts SDK
   *.cs                 # 可编辑插件源码，也可放入源码子目录
   build.ps1            # 接受 -SdkPath，校验 SDK major
@@ -40,7 +42,7 @@ desktop-audio/
   DesktopAudio.deps.json
 ```
 
-`plugin.json` 声明 `"build": {"kind":"dotnet","project":"DesktopAudio.csproj","sdkVersion":1}`。保留插件依赖的资源和脚本源码；不得引用 Core 源码或依赖其源码目录结构。有额外 NuGet 包时须提交锁定文件并说明还原方式。
+`plugin.json` 声明 `"build": {"kind":"dotnet","project":"DesktopAudio.csproj","sdkVersion":1}`，建议同时声明 `"author"`、`"license"` 与 `"sdkVersion": 1`；若运行期依赖额外的脚本或资源文件（如 `MediaSession.ps1`），应在 `"files": ["MediaSession.ps1"]` 中列出相对路径以便打入 `.suiplugin` 发行包。保留插件依赖的资源和脚本源码；不得引用 Core 源码或依赖其源码目录结构。有额外 NuGet 包时须提交锁定文件并说明还原方式。
 
 构建命令：`powershell.exe -NoProfile -File build.ps1 -SdkPath <SDK目录>`。输出的程序集和依赖描述放在清单声明的位置。更新前先停用使用它的预设/插件，退出 Core，再更新源码和构建，最后启动 Core。Core 直接加载安装目录，不再复制一个用户目录副本。
 
@@ -58,4 +60,14 @@ Core 只承载配置面板和保存接口。标题、OBS 绑定、暂离等具�
 npm run extensions:check -- plugins/desktop-audio plugins/system-media presets/latenite
 ```
 
-检查以 Git 跟踪列表为准：源码与构建配置必须被跟踪，DLL、EXE、bin、obj、ui、node_modules、release 不得被跟踪。校验不会执行扩展代码，也不替代构建及运行测试。仓库中的 README 必须说明 SDK/工具链要求、构建命令、配置项和更新步骤。
+检查以 Git 跟踪列表为准：源码与构建配置必须被跟踪，DLL、EXE、bin、obj、ui（仅 `build.kind = "vite"` 时）、node_modules、release 不得被跟踪。校验不会执行扩展代码，也不替代构建及运行测试。仓库中的 README 必须说明 SDK/工具链要求、构建命令、配置项和更新步骤。
+
+## 打包为发行包
+
+在 Core 仓库根目录可执行以下通用打包脚本（输出文件遵循 `<author>.<name>.(suipreset|suiplugin|suipack)` 命名规范）：
+
+```powershell
+npm run pack:preset -- presets/latenite --out release
+npm run pack:plugin -- -PluginDir plugins/obs-scenes -OutDir release
+npm run pack:bundle -- -Author when -Name starter -DisplayName "StreamUI Starter" -Version 1.0.0 -Packages release/when.obs-scenes.suiplugin -OutDir release
+```

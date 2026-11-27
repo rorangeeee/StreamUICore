@@ -8,8 +8,10 @@ using StreamUI.Contracts;
 
 namespace StreamUI;
 
-public record PluginManifest(string Id, string Name, string Version, string Assembly, string Type, string[] Capabilities, string SettingsPage = "", string LegacySettingsKey = "");
-public record PluginInfo(string Id, string Name, string Version, string[] Capabilities, string SettingsPage, bool Enabled, string State, string? Error, IReadOnlyDictionary<string, JsonElement> Topics);
+public record PluginManifest(string Id, string Name, string Version, string Assembly, string Type, string[] Capabilities,
+    string SettingsPage = "", string LegacySettingsKey = "", string Author = "", string License = "", int SdkVersion = 1, string[]? Files = null);
+public record PluginInfo(string Id, string Name, string Version, string[] Capabilities, string SettingsPage,
+    bool Enabled, string State, string? Error, IReadOnlyDictionary<string, JsonElement> Topics, string Author = "", string License = "");
 
 public sealed class PluginHost : IAsyncDisposable
 {
@@ -60,28 +62,45 @@ public sealed class PluginHost : IAsyncDisposable
     public event Action? Changed;
     public PluginHost(UserContent content) { this.content = content; }
     public PluginInfo[] Status => entries.Values.OrderBy(e => e.Manifest.Name).Select(e => new PluginInfo(
-        e.Manifest.Id, e.Manifest.Name, e.Manifest.Version, e.Manifest.Capabilities, e.Manifest.SettingsPage, e.Enabled, e.State, e.Error, new Dictionary<string, JsonElement>(e.Topics))).ToArray();
+        e.Manifest.Id, e.Manifest.Name, e.Manifest.Version, e.Manifest.Capabilities, e.Manifest.SettingsPage,
+        e.Enabled, e.State, e.Error, new Dictionary<string, JsonElement>(e.Topics), e.Manifest.Author, e.Manifest.License)).ToArray();
     public bool Contains(string id) => entries.ContainsKey(id);
     private static void ValidateTopic(string topic)
     {
         if (!Regex.IsMatch(topic, "^[a-z0-9][a-z0-9._-]{0,79}$")) throw new ArgumentException("事件名称无效。");
     }
-    private static void ValidateFile(string value, string extension)
+    private static void ValidateRelativePath(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || Path.IsPathRooted(value) || value.Contains('\\') || value.Contains(':')
-            || value.Split('/').Any(s => s is "" or "." or "..") || !value.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            || value.Split('/').Any(s => s is "" or "." or ".."))
+            throw new ArgumentException("插件文件路径无效。");
+    }
+    private static void ValidateFile(string value, string extension)
+    {
+        ValidateRelativePath(value);
+        if (!value.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("插件文件路径无效。");
     }
     internal static async Task<PluginManifest> ReadManifest(string directory, string? expectedId = null, CancellationToken cancellation = default)
     {
         var manifest = JsonSerializer.Deserialize<PluginManifest>(await File.ReadAllTextAsync(Path.Combine(directory, "plugin.json"), cancellation), SettingsStore.Json)
             ?? throw new ArgumentException("插件清单为空。");
+        if (manifest.SdkVersion != 1) throw new ArgumentException("插件原生 SDK 版本不兼容，需要 SDK 1。");
         if (!HostSettings.IsId(manifest.Id) || (expectedId is not null && manifest.Id != expectedId)
             || string.IsNullOrWhiteSpace(manifest.Name) || string.IsNullOrWhiteSpace(manifest.Version)
             || string.IsNullOrWhiteSpace(manifest.Type) || manifest.Capabilities is null || manifest.SettingsPage is null
+            || manifest.Author is null || manifest.License is null || manifest.License.Length > 100
             || manifest.Capabilities.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 100)) throw new ArgumentException("插件清单无效。");
+        PackageSpec.ValidateAuthorAndId(manifest.Id, manifest.Author);
         ValidateFile(manifest.Assembly, ".dll");
         if (manifest.SettingsPage.Length > 0) ValidateFile(manifest.SettingsPage, ".html");
+        if (manifest.Files is not null)
+        {
+            if (manifest.Files.Length > 64) throw new ArgumentException("插件声明的附加文件过多。");
+            foreach (var file in manifest.Files) ValidateRelativePath(file);
+            if (manifest.Files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != manifest.Files.Length)
+                throw new ArgumentException("插件声明了重复的附加文件。");
+        }
         return manifest;
     }
     internal async Task Discover(string[] enabled)
@@ -103,7 +122,7 @@ public sealed class PluginHost : IAsyncDisposable
             }
             catch (Exception error) when (error is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
             {
-                entries[id] = new(new(id, id, "", "", "", [])) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
+                entries[id] = new(new(id, PackageSpec.ShortId(id), "", "", "", [])) { Enabled = enabled.Contains(id), State = "error", Error = error.Message };
             }
         }
     }
